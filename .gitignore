@@ -37,7 +37,8 @@ yarn-error.log*
 *.tsbuildinfo
 
 # evals (local golden dataset + run outputs)
-/evals/dataset.json
+/evals/dataset*.json
+!/evals/dataset.example.json
 /evals/results/
 
 # superpowers brainstorming mockups

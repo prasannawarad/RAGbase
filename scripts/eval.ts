@@ -7,6 +7,8 @@
  *   npm run eval -- --mode both       # A/B vector vs hybrid
  *   npm run eval -- --configs vector,vector+rerank,vector+rewrite,hybrid+rerank+rewrite
  *   npm run eval -- --base http://localhost:3000 --dataset evals/dataset.json --topk 5
+ *   npm run eval -- --retrieval-only    # recall/MRR only: no chat, no judge, zero LLM tokens
+ *   npm run eval -- --category cross-doc,multi-hop   (or --items id1,id2) to run a subset
  *
  * Config syntax: base mode ("vector" | "hybrid") plus optional "+rerank" /
  * "+rewrite" stages, matching the /api/retrieve flags.
@@ -18,6 +20,15 @@ import fs from "node:fs";
 import path from "node:path";
 import Groq from "groq-sdk";
 import { generateText as generateGeminiText } from "../src/lib/gemini";
+import {
+  groupBy,
+  mean,
+  median,
+  scoreRetrieval,
+  validateDataset,
+  type DatasetItem,
+  type RetrievalScore,
+} from "../src/lib/evalMetrics";
 
 // ---------- env (.env.local) ----------
 
@@ -37,10 +48,17 @@ loadEnvLocal();
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(`--${name}`);
-  return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+  const value = i !== -1 ? process.argv[i + 1] : undefined;
+  if (i !== -1 && (!value || value.startsWith("--"))) throw new Error(`--${name} needs a value`);
+  return value ?? fallback;
+}
+
+function flag(name: string): boolean {
+  return process.argv.includes(`--${name}`);
 }
 
 const BASE = arg("base", "http://localhost:3000");
+const RETRIEVAL_ONLY = flag("retrieval-only");
 
 // The API requires a signed-in user. The harness signs in as a dedicated eval account
 // (EVAL_EMAIL / EVAL_PASSWORD in .env.local) and sends its access token as a Bearer header.
@@ -97,13 +115,6 @@ function parseConfigs(): EvalConfig[] {
 
 // ---------- types ----------
 
-type DatasetItem = {
-  id: string;
-  question: string;
-  expectedAnswer?: string;
-  filterDocumentId?: string;
-};
-
 type RetrievalResult = {
   documentName: string;
   chunkIndex: number;
@@ -124,11 +135,16 @@ type Judgment = {
 type EvalRow = {
   id: string;
   mode: string;
+  category: string;
   question: string;
-  answer: string;
+  /** Null in --retrieval-only runs. */
+  answer: string | null;
   retrievedCount: number;
-  latencyMs: { retrieve: number; chat: number };
-  judgment: Judgment;
+  retrievedDocs: string[];
+  /** Null when the item lists no expectedSources/evidence (e.g. unanswerable). */
+  retrieval: RetrievalScore | null;
+  latencyMs: { retrieve: number; chat: number | null };
+  judgment: Judgment | null;
 };
 
 // ---------- pipeline calls ----------
@@ -291,6 +307,7 @@ async function logToLangfuse(rows: EvalRow[]) {
     baseUrl: process.env.LANGFUSE_BASEURL || "https://cloud.langfuse.com",
   });
   for (const row of rows) {
+    if (!row.judgment) continue;
     const trace = lf.trace({
       name: "eval-run",
       input: { question: row.question },
@@ -311,12 +328,11 @@ async function logToLangfuse(rows: EvalRow[]) {
 
 // ---------- run ----------
 
-function avg(nums: number[]): number {
-  return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-}
+/** Items that errored. They are excluded from the averages, so the summary must say so loudly. */
+const failures: { id: string; mode: string; error: string }[] = [];
 
-function fmt(n: number): string {
-  return n.toFixed(2);
+function fmt(n: number | null): string {
+  return n == null ? "n/a" : n.toFixed(2);
 }
 
 async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRow[]> {
@@ -327,74 +343,108 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
     try {
       const { results, rewrittenQuery, ms: retrieveMs } = await retrieve(item, config);
       if (rewrittenQuery) process.stdout.write(`(rewrote: "${rewrittenQuery.slice(0, 60)}") `);
-      const prompt = buildRagPrompt(item.question, results, config.useHybrid);
-      process.stdout.write("generating... ");
-      let { answer, ms: chatMs } = await chat(prompt);
-      if (answer.includes("could not be generated")) {
-        // Every provider was rate-limited; wait out the window and retry once.
-        process.stdout.write("(providers exhausted, retrying in 45s) ");
-        await new Promise((r) => setTimeout(r, 45_000));
-        ({ answer, ms: chatMs } = await chat(prompt));
-      }
-      process.stdout.write("judging... ");
-      const context = results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
-      const judgment = await judge(item, context, answer);
-      rows.push({
+      const retrieval = scoreRetrieval(item, results);
+      const row: EvalRow = {
         id: item.id,
         mode,
+        category: item.category ?? "uncategorized",
         question: item.question,
-        answer,
+        answer: null,
         retrievedCount: results.length,
-        latencyMs: { retrieve: retrieveMs, chat: chatMs },
-        judgment,
-      });
-      console.log(
-        `faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
-          (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
-      );
+        retrievedDocs: results.map((r) => `${r.documentName}#${r.chunkIndex}`),
+        retrieval,
+        latencyMs: { retrieve: retrieveMs, chat: null },
+        judgment: null,
+      };
+      const retrievalNote = retrieval
+        ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
+          (retrieval.missing.length ? ` missing=${JSON.stringify(retrieval.missing)}` : "")
+        : "cov=n/a";
+
+      if (RETRIEVAL_ONLY) {
+        rows.push(row);
+        console.log(retrievalNote);
+      } else {
+        const prompt = buildRagPrompt(item.question, results, config.useHybrid);
+        process.stdout.write("generating... ");
+        let { answer, ms: chatMs } = await chat(prompt);
+        if (answer.includes("could not be generated")) {
+          // Every provider was rate-limited; wait out the window and retry once.
+          process.stdout.write("(providers exhausted, retrying in 45s) ");
+          await new Promise((r) => setTimeout(r, 45_000));
+          ({ answer, ms: chatMs } = await chat(prompt));
+        }
+        process.stdout.write("judging... ");
+        const context = results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
+        const judgment = await judge(item, context, answer);
+        rows.push({ ...row, answer, latencyMs: { retrieve: retrieveMs, chat: chatMs }, judgment });
+        console.log(
+          `${retrievalNote} faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
+            (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
+        );
+      }
     } catch (e) {
-      console.log(`FAILED: ${e instanceof Error ? e.message : e}`);
+      const error = e instanceof Error ? e.message : String(e);
+      failures.push({ id: item.id, mode, error });
+      console.log(`FAILED: ${error}`);
     }
-    // Pace for free-tier RPM limits; raise this if providers start 429ing.
-    await new Promise((r) => setTimeout(r, 5_000));
+    // Pace for free-tier RPM limits; raise this if providers start 429ing. Retrieval-only
+    // runs only embed the query (Gemini: 100 req/min), so they can go much faster.
+    await new Promise((r) => setTimeout(r, RETRIEVAL_ONLY ? 1_000 : 5_000));
   }
   return rows;
 }
 
-function printSummary(rows: EvalRow[]) {
-  const byMode = new Map<string, EvalRow[]>();
-  for (const r of rows) {
-    byMode.set(r.mode, [...(byMode.get(r.mode) ?? []), r]);
-  }
-  console.log("\n=== Summary ===");
-  console.log(
-    "config".padEnd(24) +
-      "n".padEnd(4) +
-      "faithful".padEnd(10) +
-      "relevancy".padEnd(11) +
-      "ctx-rel".padEnd(9) +
-      "correct".padEnd(9) +
-      "p50 retrieve".padEnd(14) +
-      "p50 chat"
+function summaryLine(label: string, rs: EvalRow[]): string {
+  const judged = rs.map((r) => r.judgment).filter((j): j is Judgment => j != null);
+  const scored = rs.map((r) => r.retrieval).filter((r): r is RetrievalScore => r != null);
+  const correct = judged.map((j) => j.correctness).filter((c): c is number => c != null);
+  const ms = (n: number | null) => (n == null ? "n/a" : `${Math.round(n)}ms`);
+  return (
+    label.padEnd(34) +
+    String(rs.length).padEnd(4) +
+    fmt(mean(scored.map((r) => r.coverage))).padEnd(10) +
+    fmt(mean(scored.map((r) => r.mrr))).padEnd(7) +
+    fmt(mean(judged.map((j) => j.faithfulness))).padEnd(10) +
+    fmt(mean(judged.map((j) => j.answer_relevancy))).padEnd(11) +
+    fmt(mean(judged.map((j) => j.context_relevance))).padEnd(9) +
+    fmt(mean(correct)).padEnd(9) +
+    ms(median(rs.map((r) => r.latencyMs.retrieve))).padEnd(14) +
+    ms(median(rs.map((r) => r.latencyMs.chat).filter((c): c is number => c != null)))
   );
-  for (const [mode, rs] of byMode) {
-    const correct = rs.map((r) => r.judgment.correctness).filter((c): c is number => c != null);
-    const p50 = (nums: number[]) => nums.sort((a, b) => a - b)[Math.floor(nums.length / 2)] ?? 0;
-    console.log(
-      mode.padEnd(24) +
-        String(rs.length).padEnd(4) +
-        fmt(avg(rs.map((r) => r.judgment.faithfulness))).padEnd(10) +
-        fmt(avg(rs.map((r) => r.judgment.answer_relevancy))).padEnd(11) +
-        fmt(avg(rs.map((r) => r.judgment.context_relevance))).padEnd(9) +
-        (correct.length ? fmt(avg(correct)) : "n/a").padEnd(9) +
-        `${p50(rs.map((r) => r.latencyMs.retrieve))}ms`.padEnd(14) +
-        `${p50(rs.map((r) => r.latencyMs.chat))}ms`
-    );
+}
+
+function printSummary(rows: EvalRow[]) {
+  const header =
+    "config".padEnd(34) +
+    "n".padEnd(4) +
+    "coverage".padEnd(10) +
+    "mrr".padEnd(7) +
+    "faithful".padEnd(10) +
+    "relevancy".padEnd(11) +
+    "ctx-rel".padEnd(9) +
+    "correct".padEnd(9) +
+    "p50 retrieve".padEnd(14) +
+    "p50 chat";
+  const byMode = groupBy(rows, (r) => r.mode);
+
+  console.log("\n=== Summary ===");
+  console.log(header);
+  for (const [mode, rs] of byMode) console.log(summaryLine(mode, rs));
+
+  // Per-category view: a config can win overall while losing on the hard categories.
+  const categories = new Set(rows.map((r) => r.category));
+  if (categories.size > 1) {
+    console.log("\n=== By category ===");
+    console.log(header);
+    for (const [mode, rs] of byMode) {
+      for (const [category, cs] of groupBy(rs, (r) => r.category)) console.log(summaryLine(`${mode} / ${category}`, cs));
+    }
   }
 }
 
 async function main() {
-  if (!process.env.GROQ_API_KEY) {
+  if (!RETRIEVAL_ONLY && !process.env.GROQ_API_KEY) {
     console.error("GROQ_API_KEY is required (judge model). Set it in .env.local.");
     process.exit(1);
   }
@@ -405,16 +455,28 @@ async function main() {
     console.warn(`${datasetPath} not found — falling back to ${example}. Copy it to ${DATASET} and add real questions.`);
     datasetPath = example;
   }
-  const dataset = JSON.parse(fs.readFileSync(datasetPath, "utf8")) as { items: DatasetItem[] };
+  let items = validateDataset(JSON.parse(fs.readFileSync(datasetPath, "utf8")));
+  const onlyCategories = arg("category", "").split(",").map((s) => s.trim()).filter(Boolean);
+  const onlyIds = arg("items", "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (onlyCategories.length) items = items.filter((it) => onlyCategories.includes(it.category ?? ""));
+  if (onlyIds.length) {
+    const unknown = onlyIds.filter((id) => !items.some((it) => it.id === id));
+    if (unknown.length) throw new Error(`--items: no such id(s) after filtering: ${unknown.join(", ")}`);
+    items = items.filter((it) => onlyIds.includes(it.id));
+  }
+  if (!items.length) throw new Error("No dataset items match the --category/--items filter");
   const configs = parseConfigs();
+  if (RETRIEVAL_ONLY && configs.some((c) => c.rerank || c.rewrite)) {
+    console.warn("Note: +rerank/+rewrite call an LLM inside /api/retrieve, so this run still spends tokens.");
+  }
   await signIn();
   console.log(
-    `Evaluating ${dataset.items.length} items against ${BASE} (configs: ${configs.map((c) => c.label).join(", ")}, topK: ${TOP_K})\n`
+    `Evaluating ${items.length} items against ${BASE} (configs: ${configs.map((c) => c.label).join(", ")}, topK: ${TOP_K})\n`
   );
 
   const rows: EvalRow[] = [];
   for (const config of configs) {
-    rows.push(...(await runMode(dataset.items, config)));
+    rows.push(...(await runMode(items, config)));
   }
 
   if (!rows.length) {
@@ -423,18 +485,25 @@ async function main() {
   }
 
   printSummary(rows);
+  if (failures.length) {
+    console.warn(
+      `\n⚠ ${failures.length} item run(s) FAILED and are excluded from the averages above: ` +
+        failures.map((f) => `${f.mode}/${f.id}`).join(", ")
+    );
+  }
 
   const outDir = path.join("evals", "results");
   fs.mkdirSync(outDir, { recursive: true });
-  const runLabel = configs.map((c) => c.label).join("_");
+  const runLabel = configs.map((c) => c.label).join("_") + (RETRIEVAL_ONLY ? "-retrieval" : "");
   const outPath = path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${runLabel}.json`);
-  fs.writeFileSync(outPath, JSON.stringify({ base: BASE, configs: configs.map((c) => c.label), topK: TOP_K, rows }, null, 2));
+  fs.writeFileSync(outPath, JSON.stringify({ base: BASE, configs: configs.map((c) => c.label), topK: TOP_K, retrievalOnly: RETRIEVAL_ONLY, failures, rows }, null, 2));
   console.log(`\nFull results written to ${outPath}`);
 
   await logToLangfuse(rows);
 }
 
 main().catch((e) => {
-  console.error(e);
+  // Config/dataset errors are self-explanatory; keep the stack only for unexpected crashes.
+  console.error(e instanceof Error && !process.env.DEBUG ? `Error: ${e.message}` : e);
   process.exit(1);
 });

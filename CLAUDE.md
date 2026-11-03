@@ -91,7 +91,7 @@ Order matters — each layer rejects early: `await guardRequest` (origin + per-I
 ### Observability & evals
 
 - `src/lib/observability.ts` — optional Langfuse tracing (no-op without keys). `/api/retrieve` traces embed + search spans; `/api/chat` traces generations, including streamed output via `tapTextStream`. Serverless requires `flushTraces()` before the response finishes.
-- `scripts/eval.ts` (`npm run eval`) — LLM-as-judge harness (Groq Llama 3.3 judge) over the live API; signs in with `EVAL_EMAIL`/`EVAL_PASSWORD` and sends a Bearer token. Golden dataset in `evals/dataset.json` (gitignored; example checked in). Supports `--mode vector|hybrid|both` for A/B. Results written to `evals/results/`.
+- `scripts/eval.ts` (`npm run eval`) — LLM-as-judge harness (Groq Llama 3.3 judge) over the live API; signs in with `EVAL_EMAIL`/`EVAL_PASSWORD` and sends a Bearer token. Golden dataset in `evals/dataset.json` (gitignored; example checked in). Supports `--mode vector|hybrid|both` for A/B and `--category`/`--items` subsets. `--retrieval-only` scores deterministic coverage/MRR from each item's `evidence` phrases with zero LLM tokens (logic + validation in `src/lib/evalMetrics.ts`, unit-tested). Results written to `evals/results/`.
 - `scripts/reembed.ts` (`npm run reembed`) — re-embeds every chunk row; `--dry` to count only. Gemini free tier is 100 embed requests/min; `embedOne` retries on 429.
 
 ### Database schema

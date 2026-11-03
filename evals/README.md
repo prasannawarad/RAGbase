@@ -23,6 +23,8 @@ npm run eval                 # vector search only
 npm run eval -- --mode hybrid
 npm run eval -- --mode both  # A/B: vector vs hybrid side by side
 npm run eval -- --configs vector,vector+rerank,vector+rewrite,hybrid+rerank+rewrite
+npm run eval -- --retrieval-only --mode both     # coverage/MRR only — zero LLM tokens
+npm run eval -- --category cross-doc,multi-hop   # subset by category (or --items id1,id2)
 ```
 
 A config is a base mode (`vector` | `hybrid`) plus optional `+rerank` and/or
@@ -31,7 +33,32 @@ A config is a base mode (`vector` | `hybrid`) plus optional `+rerank` and/or
 Options: `--base http://localhost:3000`, `--dataset evals/dataset.json`,
 `--topk 5`.
 
-## Metrics (0–1, judged by Llama 3.3 70B)
+## Dataset fields
+
+Each item: `id`, `question`, optional `expectedAnswer`, and:
+
+- `category` — `single-hop | paraphrase | multi-hop | cross-doc | reasoning | unanswerable`.
+  The summary prints a per-category table, because a config can win overall and still
+  lose on the hard categories.
+- `evidence` — phrases a retrieved chunk must contain (case-insensitive, whitespace-normalized),
+  one requirement each. Preferred: it checks the right *chunk* came back.
+- `expectedSources` — case-insensitive substrings of document names, one per document needed.
+  Used only when `evidence` is absent.
+
+The dataset is validated before any API call (`src/lib/evalMetrics.ts`); every problem is
+listed at once. All `dataset*.json` files except the example are gitignored (they describe
+private documents). `dataset.v1.json` is the original 14-item set.
+
+## Retrieval metrics (deterministic, no LLM)
+
+- **coverage** — fraction of the item's `evidence`/`expectedSources` found in the top-k.
+- **mrr** — 1 / rank of the first chunk meeting any requirement.
+
+Unanswerable items have no requirements and are excluded. If one evidence phrase is
+`missing` under *every* config, suspect the phrase (wording differs in the source), not retrieval.
+Failed items are excluded from all averages and listed in a warning after the summary.
+
+## Answer metrics (0–1, judged by Llama 3.3 70B)
 
 - **faithfulness** — is every claim in the answer supported by the retrieved context?
 - **answer_relevancy** — does the answer actually address the question?
@@ -50,6 +77,9 @@ also logged as a trace with scores attached.
   between items and honors "retry in Ns" hints, but a 6-config × 14-item run
   will still crawl. Prefer 2–3 configs per run and compare across result files.
 - **Gemini embeddings**: 100 requests/min (handled by retry in `embedOne`).
+
+`--retrieval-only` spends no LLM tokens (unless a config uses `+rerank`/`+rewrite`),
+so run it on the full dataset freely and spend judge tokens on `--category` subsets.
 
 Rule of thumb: ~5k LLM tokens per eval item. Plan runs so
 `items × configs × 5k` stays inside the daily budget.
