@@ -71,8 +71,14 @@ async function signIn(): Promise<void> {
   const anon = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "").trim();
   const email = process.env.EVAL_EMAIL?.trim();
   const password = process.env.EVAL_PASSWORD;
-  if (!url || !anon || !email || !password) {
-    throw new Error("Set SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, EVAL_EMAIL and EVAL_PASSWORD in .env.local");
+  const missing = [
+    !url && "SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL)",
+    !anon && "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    !email && "EVAL_EMAIL",
+    !password && "EVAL_PASSWORD",
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new Error(`Missing in .env.local: ${missing.join(", ")}. See evals/README.md → Setup.`);
   }
   const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
     method: "POST",
