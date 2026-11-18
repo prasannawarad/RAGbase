@@ -316,6 +316,45 @@ sequenceDiagram
   document (`duplicate: true`) and spends no embedding quota; a race between two identical uploads is settled by the unique index.
 - **Override:** _______________________
 
+## 5d. Decisions — Stage 5: agentic RAG (`/api/agent`)
+
+```mermaid
+flowchart LR
+  Q[question] --> P[plan: ≤2 sub-queries]
+  P --> R[retrieve: all queries in parallel, merge + dedup]
+  R --> G[grade: relevant ids, sufficient?, follow-up]
+  G -- "insufficient, round < 2, new query" --> R
+  G -- otherwise --> A[answer: streamed, topK graded chunks]
+```
+
+### D5.1 New route, not a rewrite of `/api/chat`
+- **Chosen:** `POST /api/agent` (body: the *question*; server owns retrieval and every prompt). `/api/chat` and the one-shot
+  UI path are unchanged; the UI's **Agent mode** toggle is off by default.
+- **Why:** `/api/chat` receives a prompt the browser already built — an agent that decides *what to retrieve next* has to run
+  retrieval server-side. A separate route keeps the proven path intact and makes A/B evals a config flag (`--configs hybrid,hybrid+agent`).
+  Same rule as rerank/rewrite in Phase 2: default on only after evals show a gain.
+- **Override:** _______________________
+
+### D5.2 Corrective RAG with hard bounds, not a free ReAct loop
+- **Chosen:** fixed graph `plan → retrieve → grade → (one follow-up retrieve) → answer` in LangGraph JS (`src/lib/agent/graph.ts`).
+  Caps: 3 queries/round, 2 rounds, 12 graded previews (400 chars). Worst case 4 LLM calls + answer; typical 2 + answer. A
+  follow-up that repeats a searched query, or a round that adds no new chunks, ends the loop without another LLM call.
+- **Why:** free-tier token budgets make unbounded tool loops a quota risk, and a fixed graph is evaluable — each step's effect
+  shows up in the eval trace. The grader also *filters* context (fixes Phase 2's low context-relevance, caused by topK noise).
+- **Fail-open everywhere:** planner/grader errors or malformed JSON degrade to one-shot RAG (search the question, use top chunks).
+  Unlike `/api/retrieve`, query embedding does **not** fall back to mock vectors here — a failed embed counts as a failed search.
+- **Fair A/B:** the answer gets at most `topK` chunks, the same budget as one-shot RAG, so a gain means better *selection*.
+- **Override:** _______________________
+
+### D5.3 Generation outside the graph; NDJSON stream
+- **Chosen:** the graph ends at "context chosen"; the route then streams the answer with the same provider chain as `/api/chat`.
+  Wire format is NDJSON events (`step`, `context`, `delta`, `done`, `error` — `src/lib/agent/events.ts`), parsed by the UI and the eval harness.
+- **Why:** reuses the streaming fallback chain instead of re-implementing it inside a node, and lets the UI show each step live.
+  Errors before streaming starts keep the `{ error, code }` JSON contract; after headers are sent they arrive as an `error` event.
+- **Gotcha:** with a reasoning model (`GROQ_MODEL=openai/gpt-oss-*`), a 300-token cap returned *empty* plan/grade output — hidden
+  reasoning ate the budget. Plan/grade calls use 1024 max tokens and treat empty output as a failure.
+- **Override:** _______________________
+
 ## 6. Known limitations (be honest about these)
 
 - **HNSW + tenant filter can under-return.** pgvector applies the `user_id` filter *after* the index
@@ -330,6 +369,9 @@ sequenceDiagram
 - **Gemini's free tier (~100 embed calls/min) is the throughput ceiling:** a 3,000-chunk document takes ~30 min.
   Batches of 8 with automatic back-off stay inside the limit, but they don't raise it.
 - **`GET /api/documents` returns every document's full text.** Pagination belongs with the Stage 7 UI split.
+- **The agent route has only been run against an in-memory corpus** (real Groq calls, BM25 stand-in for Postgres) — the
+  Supabase project was paused during Stage 5, so `/api/agent` → `match_chunks` is verified only to the auth/guard layer.
+- **Agent mode ignores conversation-independent tuning** (rerank, rewrite, similarity threshold); the grader replaces the threshold.
 - **Not yet verified against your live Supabase project** — see §7. Everything in §1–5 was verified
   by unit tests (54), a production build, and a scratch-Postgres run of the migrations.
 

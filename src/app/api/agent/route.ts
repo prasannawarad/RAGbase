@@ -1,0 +1,208 @@
+import { buildAgentGraph, type AgentDeps, type AgentStateType } from "@/lib/agent/graph";
+import { buildAnswerPrompt, selectContext } from "@/lib/agent/prompts";
+import { encodeEvent, type AgentEvent } from "@/lib/agent/events";
+import { generateText as generateGroq, openGroqChatTextStream, groqModelName } from "@/lib/groq";
+import { generateText as generateGemini, openGeminiChatTextStream, GEMINI_TEXT_MODEL } from "@/lib/gemini";
+import { hybridSearchDb, vectorSearch } from "@/lib/search";
+import { vectorDocsToRetrievalResults } from "@/lib/vectorDocsToRetrieval";
+import { embedQueryCached } from "@/lib/embedCache";
+import { startTrace, flushTraces } from "@/lib/observability";
+import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
+import { requireUser } from "@/lib/auth";
+import { apiError, parseBody } from "@/lib/api/http";
+import { agentSchema } from "@/lib/api/schemas";
+
+/**
+ * POST /api/agent — corrective-RAG agent (see `src/lib/agent/graph.ts`).
+ *
+ * Body: { question, topK?, useHybrid?, filterDocumentId?, history?, answer? }
+ * Response: `application/x-ndjson` event stream (`src/lib/agent/events.ts`). Errors that happen
+ * before streaming starts use the normal `{ error, code }` JSON contract.
+ *
+ * Costs 2–4 small LLM calls + 1 answer per question (vs 1 for /api/chat), so it shares the
+ * chat daily budget and has a tighter per-minute limit.
+ */
+
+export const runtime = "nodejs";
+
+const FALLBACK_TEXT = `The answer could not be generated right now. Please try again or check server configuration.
+
+<metadata>{"confidence":"low","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
+
+function dailyLimit(envName: string, fallback: number): number {
+  const n = Number(process.env[envName]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+export async function POST(req: Request) {
+  const blocked = await guardRequest(req, { name: "agent", limit: 10 });
+  if (blocked) return blocked;
+  const auth = await requireUser(req);
+  if (!auth.ok) return auth.response;
+  const { supabase, user } = auth;
+  const perUser =
+    (await guardUser(user.id, { name: "agent", limit: 10 })) ??
+    (await guardDailyBudget(user.id, "chat", dailyLimit("DAILY_CHAT_LIMIT", 300)));
+  if (perUser) return perUser;
+  const parsed = await parseBody(req, agentSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const { question, history = [] } = parsed.data;
+  const topK = parsed.data.topK ?? 5;
+  const useHybrid = parsed.data.useHybrid ?? false;
+  const filterDocumentId = parsed.data.filterDocumentId ?? null;
+  const wantAnswer = parsed.data.answer ?? true;
+  const groqModel = groqModelName();
+
+  const trace = startTrace("agent", {
+    input: { question, topK, useHybrid, filterDocumentId },
+    tags: ["agent", useHybrid ? "hybrid" : "vector"],
+  });
+  let llmCalls = 0;
+
+  const deps: AgentDeps = {
+    // Embedding failure throws (counted as a failed search) instead of falling back to mock
+    // vectors: near-random context would look like a confident answer.
+    search: async (query) => {
+      const { embedding } = await embedQueryCached(query);
+      const docs = useHybrid
+        ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
+        : await vectorSearch(supabase, embedding, topK, filterDocumentId);
+      return vectorDocsToRetrievalResults(supabase, docs);
+    },
+    llm: async (name, prompt) => {
+      llmCalls++;
+      // 1024, not ~300: reasoning models (GROQ_MODEL=openai/gpt-oss-*) spend hidden reasoning
+      // tokens first and return EMPTY content when the cap is hit (seen in UAT). Tokens are
+      // billed as used, so the higher cap costs nothing on non-reasoning models.
+      const opts = { temperature: 0, maxOutputTokens: 1024 };
+      const gen = trace?.generation({ name, input: prompt, model: groqModel, modelParameters: opts });
+      try {
+        const out = await generateGroq(prompt, opts);
+        if (!out.trim()) throw new Error("empty completion");
+        gen?.end({ output: out });
+        return out;
+      } catch {
+        const out = await generateGemini(prompt, opts); // throws → graph node fails open
+        gen?.end({ output: out, model: GEMINI_TEXT_MODEL });
+        return out;
+      }
+    },
+  };
+
+  const started = Date.now();
+  const encoder = new TextEncoder();
+
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (e: AgentEvent) => controller.enqueue(encoder.encode(encodeEvent(e)));
+      try {
+        // Run the graph, forwarding each node's step as it completes.
+        const graph = buildAgentGraph(deps);
+        let final: AgentStateType | null = null;
+        let sentSteps = 0;
+        for await (const state of await graph.stream({ question }, { streamMode: "values" })) {
+          final = state as AgentStateType;
+          for (const step of final.steps.slice(sentSteps)) {
+            send({ type: "step", step });
+            trace?.event({ name: `step:${step.node}`, output: step });
+          }
+          sentSteps = final.steps.length;
+        }
+        if (!final) throw new Error("agent produced no state");
+
+        // Same chunk budget as one-shot RAG (topK), so A/B evals compare selection, not volume.
+        const context = selectContext(final.chunks, final.relevantIds, topK);
+        send({ type: "context", results: context });
+
+        if (!wantAnswer) {
+          const ms = Date.now() - started;
+          trace?.update({ output: { rounds: final.round, llmCalls, ms, contextIds: context.map((c) => c.id) } });
+          send({ type: "done", model: "none", rounds: final.round, llmCalls, ms });
+          return;
+        }
+
+        const prompt = buildAnswerPrompt(question, context, history);
+        const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
+        const { model, text } = await streamAnswer(prompt, answerOpts, groqModel, (t) =>
+          send({ type: "delta", text: t })
+        );
+        llmCalls++;
+        trace?.generation({ name: "answer", input: prompt, model, output: text, endTime: new Date() });
+
+        const ms = Date.now() - started;
+        trace?.update({ output: { text, rounds: final.round, llmCalls, ms, contextIds: context.map((c) => c.id) } });
+        send({ type: "done", model, rounds: final.round, llmCalls, ms });
+      } catch (e) {
+        console.error("[api/agent]", e);
+        trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
+        send({ type: "error", message: "Agent request failed" });
+      } finally {
+        await flushTraces();
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
+/**
+ * Same provider order as /api/chat: groq stream → gemini stream → groq text → gemini text →
+ * fixed fallback. A stream that fails *after* emitting text keeps what it sent (no restart,
+ * which would duplicate text on the client).
+ */
+async function streamAnswer(
+  prompt: string,
+  opts: { temperature: number; maxOutputTokens: number },
+  groqModel: string,
+  onDelta: (t: string) => void
+): Promise<{ model: string; text: string }> {
+  const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
+    [groqModel, () => openGroqChatTextStream(prompt, opts)],
+    [GEMINI_TEXT_MODEL, () => openGeminiChatTextStream(prompt, opts)],
+  ];
+  for (const [model, open] of streams) {
+    let text = "";
+    try {
+      const reader = (await open()).getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const t = dec.decode(value, { stream: true });
+        if (t) {
+          text += t;
+          onDelta(t);
+        }
+      }
+      if (text) return { model, text };
+    } catch (e) {
+      console.warn(`[api/agent] ${model} stream failed:`, e);
+      if (text) return { model, text };
+    }
+  }
+  const texts: [string, () => Promise<string>][] = [
+    [groqModel, () => generateGroq(prompt, opts)],
+    [GEMINI_TEXT_MODEL, () => generateGemini(prompt, opts)],
+  ];
+  for (const [model, gen] of texts) {
+    try {
+      const text = (await gen()).trim();
+      if (text) {
+        onDelta(text);
+        return { model, text };
+      }
+    } catch (e) {
+      console.warn(`[api/agent] ${model} text failed:`, e);
+    }
+  }
+  onDelta(FALLBACK_TEXT);
+  return { model: "fallback", text: FALLBACK_TEXT };
+}

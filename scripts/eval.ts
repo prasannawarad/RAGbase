@@ -11,7 +11,8 @@
  *   npm run eval -- --category cross-doc,multi-hop   (or --items id1,id2) to run a subset
  *
  * Config syntax: base mode ("vector" | "hybrid") plus optional "+rerank" /
- * "+rewrite" stages, matching the /api/retrieve flags.
+ * "+rewrite" stages, matching the /api/retrieve flags — or "+agent" (alone) to run the
+ * corrective-RAG agent via /api/agent, e.g. --configs hybrid,hybrid+agent
  *
  * See evals/README.md for the full workflow.
  */
@@ -20,6 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Groq from "groq-sdk";
 import { generateText as generateGeminiText } from "../src/lib/gemini";
+import { createEventDecoder, describeStep } from "../src/lib/agent/events";
 import {
   groupBy,
   mean,
@@ -95,7 +97,8 @@ const DATASET = arg("dataset", "evals/dataset.json");
 const TOP_K = Number(arg("topk", "5"));
 const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL?.trim() || "llama-3.3-70b-versatile";
 
-type EvalConfig = { label: string; useHybrid: boolean; rerank: boolean; rewrite: boolean };
+/** `+agent` routes the item through POST /api/agent (corrective-RAG graph) instead of retrieve → chat. */
+type EvalConfig = { label: string; useHybrid: boolean; rerank: boolean; rewrite: boolean; agent: boolean };
 
 function parseConfigs(): EvalConfig[] {
   const mode = arg("mode", "");
@@ -110,11 +113,16 @@ function parseConfigs(): EvalConfig[] {
     if (parts[0] !== "vector" && parts[0] !== "hybrid") {
       throw new Error(`Config "${label}" must start with "vector" or "hybrid"`);
     }
+    const agent = parts.includes("agent");
+    if (agent && (parts.includes("rerank") || parts.includes("rewrite"))) {
+      throw new Error(`Config "${label}": +agent can't be combined with +rerank/+rewrite (the agent owns retrieval)`);
+    }
     return {
       label,
       useHybrid: parts[0] === "hybrid",
       rerank: parts.includes("rerank"),
       rewrite: parts.includes("rewrite"),
+      agent,
     };
   });
 }
@@ -151,6 +159,8 @@ type EvalRow = {
   retrieval: RetrievalScore | null;
   latencyMs: { retrieve: number; chat: number | null };
   judgment: Judgment | null;
+  /** +agent configs only. */
+  agent?: { rounds: number; llmCalls: number; steps: string[] };
 };
 
 // ---------- pipeline calls ----------
@@ -229,6 +239,49 @@ async function chat(prompt: string): Promise<{ answer: string; ms: number }> {
   }
   const answer = text.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim();
   return { answer, ms: Date.now() - t0 };
+}
+
+/**
+ * Agent config: one call to /api/agent. With `answer: false` (retrieval-only) the server stops
+ * after the graph — only the plan/grade LLM calls are spent. The `context` event is what gets
+ * scored: the chunks the answer cites, capped at topK like the one-shot baseline.
+ */
+async function runAgent(
+  item: DatasetItem,
+  config: EvalConfig,
+  wantAnswer: boolean
+): Promise<{ results: RetrievalResult[]; answer: string | null; ms: number; rounds: number; llmCalls: number; steps: string[] }> {
+  const t0 = Date.now();
+  const res = await fetch(`${BASE}/api/agent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify({
+      question: item.question,
+      topK: TOP_K,
+      useHybrid: config.useHybrid,
+      filterDocumentId: item.filterDocumentId,
+      answer: wantAnswer,
+    }),
+  });
+  if (!res.ok) throw new Error(`agent ${res.status}: ${await res.text()}`);
+  let results: RetrievalResult[] = [];
+  let text = "";
+  let rounds = 0;
+  let llmCalls = 0;
+  let failure: string | null = null;
+  const steps: string[] = [];
+  const decoder = createEventDecoder((e) => {
+    if (e.type === "step") steps.push(describeStep(e.step));
+    else if (e.type === "context") results = e.results;
+    else if (e.type === "delta") text += e.text;
+    else if (e.type === "done") ({ rounds, llmCalls } = e);
+    else if (e.type === "error") failure = e.message;
+  });
+  decoder.push(await res.text());
+  decoder.end();
+  if (failure) throw new Error(`agent stream: ${failure}`);
+  const answer = wantAnswer ? text.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim() : null;
+  return { results, answer, ms: Date.now() - t0, rounds, llmCalls, steps };
 }
 
 // ---------- judge ----------
@@ -347,6 +400,44 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
   for (const item of items) {
     process.stdout.write(`  [${mode}] ${item.id}: retrieving... `);
     try {
+      if (config.agent) {
+        process.stdout.write("agent... ");
+        const a = await runAgent(item, config, !RETRIEVAL_ONLY);
+        const retrieval = scoreRetrieval(item, a.results);
+        const base: EvalRow = {
+          id: item.id,
+          mode,
+          category: item.category ?? "uncategorized",
+          question: item.question,
+          answer: a.answer,
+          retrievedCount: a.results.length,
+          retrievedDocs: a.results.map((r) => `${r.documentName}#${r.chunkIndex}`),
+          retrieval,
+          latencyMs: { retrieve: a.ms, chat: null },
+          judgment: null,
+          agent: { rounds: a.rounds, llmCalls: a.llmCalls, steps: a.steps },
+        };
+        const note =
+          (retrieval
+            ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
+              (retrieval.missing.length ? ` missing=${JSON.stringify(retrieval.missing)}` : "")
+            : "cov=n/a") + ` rounds=${a.rounds} llm=${a.llmCalls}`;
+        if (RETRIEVAL_ONLY || a.answer === null) {
+          rows.push(base);
+          console.log(note);
+        } else {
+          process.stdout.write("judging... ");
+          const context = a.results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
+          const judgment = await judge(item, context, a.answer);
+          rows.push({ ...base, judgment });
+          console.log(
+            `${note} faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
+              (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
+          );
+        }
+        await new Promise((r) => setTimeout(r, 5_000));
+        continue;
+      }
       const { results, rewrittenQuery, ms: retrieveMs } = await retrieve(item, config);
       if (rewrittenQuery) process.stdout.write(`(rewrote: "${rewrittenQuery.slice(0, 60)}") `);
       const retrieval = scoreRetrieval(item, results);
@@ -472,8 +563,8 @@ async function main() {
   }
   if (!items.length) throw new Error("No dataset items match the --category/--items filter");
   const configs = parseConfigs();
-  if (RETRIEVAL_ONLY && configs.some((c) => c.rerank || c.rewrite)) {
-    console.warn("Note: +rerank/+rewrite call an LLM inside /api/retrieve, so this run still spends tokens.");
+  if (RETRIEVAL_ONLY && configs.some((c) => c.rerank || c.rewrite || c.agent)) {
+    console.warn("Note: +rerank/+rewrite/+agent call an LLM (agent: 2–3 small plan/grade calls per item), so this run still spends tokens.");
   }
   await signIn();
   console.log(

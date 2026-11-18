@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-RAGBase — a RAG pipeline app: upload documents (text/PDF), chunk and embed them into Supabase pgvector, retrieve via vector or hybrid search (with optional query rewrite and LLM rerank), and chat over the results through a streaming LLM fallback chain. Retrieval quality is measured with an LLM-as-judge eval harness.
+RAGBase — a RAG pipeline app: upload documents (text/PDF), chunk and embed them into Supabase pgvector, retrieve via vector or hybrid search (with optional query rewrite and LLM rerank), and chat over the results through a streaming LLM fallback chain — or through an optional LangGraph corrective-RAG agent (`/api/agent`). Retrieval quality is measured with an LLM-as-judge eval harness.
 
 ## Commands
 
@@ -65,9 +65,13 @@ RAGBase is a Next.js 15 App Router application with a single-page UI backed by A
 
 **Generate**: Retrieved chunks + query → `POST /api/chat` → Groq streaming (`llama-3.3-70b-versatile`), falls back to Gemini streaming, then to non-streaming variants of each. The response is `text/plain` UTF-8 deltas with `X-Chat-Stream: 1`, or a JSON fallback `{ mode: "text", text }`. Document summarization (detected by prompt content) returns `{ mode: "summary", ... }` JSON.
 
+**Agent** (optional, UI "Agent mode", default off): `POST /api/agent` `{ question, topK?, useHybrid?, filterDocumentId?, history?, answer? }` → LangGraph graph in `src/lib/agent/graph.ts` (`plan → retrieve → grade → ≤1 follow-up retrieve`), then the answer streams with the same provider chain. Response is NDJSON events (`src/lib/agent/events.ts`: `step|context|delta|done|error`), not `text/plain`. Search + LLM are injected (`AgentDeps`) so routing is unit-tested with fakes; prompts/parsers are pure (`src/lib/agent/prompts.ts`) and fail open. Final context is capped at `topK` (fair A/B vs one-shot). Shares the `chat` daily budget; per-minute limit 10. Design: `docs/ARCHITECTURE.md` §5d. LangGraph is pinned exact (`@langchain/langgraph` 1.5.3, `@langchain/core` 1.3.2) and is server-only — never import `graph.ts` from a client module (`events.ts` imports it type-only).
+
 ### LLM provider fallback chain
 
 `groq stream → gemini stream → groq non-stream → gemini non-stream → FALLBACK_TEXT`
+
+Reasoning models (`GROQ_MODEL=openai/gpt-oss-*`, the current local setting) spend hidden tokens before output — small `maxOutputTokens` caps return **empty** text. Keep JSON-step caps ≥1024.
 
 Provider quota reality (free tiers, July 2026): Groq is ~100–200k tokens/day *per model* (use `GROQ_MODEL` to switch to a fresh budget); Gemini `gemini-2.5-flash-lite` (the `GEMINI_TEXT_MODEL`) allows only **20 generate requests/day**, so the Gemini leg of the chain is a thin emergency fallback, not real capacity. `gemini-2.0-flash` has zero free-tier quota — do not revert to it.
 
@@ -80,7 +84,7 @@ Order matters — each layer rejects early: `await guardRequest` (origin + per-I
 - **Auth**: Supabase Auth. Browser uses cookie sessions (`@supabase/ssr`, refreshed by `src/middleware.ts`, which redirects signed-out page loads to `/login`); CLI tools send `Authorization: Bearer <access_token>`. `/api/*` is never redirected — routes return 401 JSON. Login page has email/password and "Continue as guest" (Supabase anonymous sign-ins).
 - **Tenancy**: `documents.user_id` and `chunks.user_id` + RLS policies (migration 005). Never add a service-role client to request handling — it would bypass isolation.
 - **Contracts**: all errors are `{ error: string, code: string, ... }` via `apiError()`; DB details are only returned outside production.
-- **Abuse guard** (`src/lib/apiGuard.ts` + `src/lib/rateLimit.ts`): same-origin check (403 for browser requests from foreign origins; no-Origin curl passes), per-IP and per-user limits (`chat` 20/min, `retrieve` 30/min, `embed` 20/min, `ingest` 10/min, `documents` DELETE 20/min, delete-all 5/min) and daily budgets (`chat` 300, `ingest` 100). Backend is Upstash sliding window when configured, else per-instance in-memory (resets on cold start). Redis errors/slowness (>1.5 s) fall back to memory — never to "allow all". `guardRequest` is **async**: always `await` it (an un-awaited call returns a truthy Promise). The GET routes (`documents`, `documents/[id]/chunks`) are not rate-limited, only auth-gated.
+- **Abuse guard** (`src/lib/apiGuard.ts` + `src/lib/rateLimit.ts`): same-origin check (403 for browser requests from foreign origins; no-Origin curl passes), per-IP and per-user limits (`chat` 20/min, `agent` 10/min, `retrieve` 30/min, `embed` 20/min, `ingest` 10/min, `documents` DELETE 20/min, delete-all 5/min) and daily budgets (`chat` 300, `ingest` 100). Backend is Upstash sliding window when configured, else per-instance in-memory (resets on cold start). Redis errors/slowness (>1.5 s) fall back to memory — never to "allow all". `guardRequest` is **async**: always `await` it (an un-awaited call returns a truthy Promise). The GET routes (`documents`, `documents/[id]/chunks`) are not rate-limited, only auth-gated.
 
 ### Caching (`src/lib/cache.ts`, needs Redis; no-op without it)
 
@@ -91,7 +95,7 @@ Order matters — each layer rejects early: `await guardRequest` (origin + per-I
 ### Observability & evals
 
 - `src/lib/observability.ts` — optional Langfuse tracing (no-op without keys). `/api/retrieve` traces embed + search spans; `/api/chat` traces generations, including streamed output via `tapTextStream`. Serverless requires `flushTraces()` before the response finishes.
-- `scripts/eval.ts` (`npm run eval`) — LLM-as-judge harness (Groq Llama 3.3 judge) over the live API; signs in with `EVAL_EMAIL`/`EVAL_PASSWORD` and sends a Bearer token. Golden dataset in `evals/dataset.json` (gitignored; example checked in). Supports `--mode vector|hybrid|both` for A/B and `--category`/`--items` subsets. `--retrieval-only` scores deterministic coverage/MRR from each item's `evidence` phrases with zero LLM tokens (logic + validation in `src/lib/evalMetrics.ts`, unit-tested). Results written to `evals/results/`.
+- `scripts/eval.ts` (`npm run eval`) — LLM-as-judge harness (Groq Llama 3.3 judge) over the live API; signs in with `EVAL_EMAIL`/`EVAL_PASSWORD` and sends a Bearer token. Golden dataset in `evals/dataset.json` (gitignored; example checked in). Supports `--mode vector|hybrid|both` for A/B, `--configs hybrid,hybrid+agent` to score the agent (with `--retrieval-only` it sends `answer:false`, spending only plan/grade calls) and `--category`/`--items` subsets. `--retrieval-only` scores deterministic coverage/MRR from each item's `evidence` phrases with zero LLM tokens (logic + validation in `src/lib/evalMetrics.ts`, unit-tested). Results written to `evals/results/`.
 - `scripts/reembed.ts` (`npm run reembed`) — re-embeds every chunk row; `--dry` to count only. Gemini free tier is 100 embed requests/min; `embedOne` retries on 429.
 
 ### Database schema

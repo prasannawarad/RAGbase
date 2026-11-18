@@ -32,6 +32,7 @@ import {
 import { chunkText } from "@/lib/chunker";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 import type { VectorDoc } from "@/lib/vectorStore";
+import { createEventDecoder, describeStep } from "@/lib/agent/events";
 
 declare global {
   interface Window {
@@ -82,6 +83,8 @@ type ChatMessage =
       streamText: string;
       searchMode: "hybrid" | "vector";
       timestamp: string;
+      /** Agent mode only: one line per finished graph step. */
+      agentSteps?: string[];
     }
   | {
       id: string;
@@ -96,6 +99,7 @@ type ChatMessage =
       searchMode: "hybrid" | "vector";
       timestamp: string;
       streamText?: string;
+      agentSteps?: string[];
     };
 
 type QueryLogEntry = {
@@ -339,6 +343,69 @@ async function consumeRagChatResponse(
   throw new Error("Unexpected chat response");
 }
 
+/**
+ * Agent mode: POST /api/agent streams NDJSON events (src/lib/agent/events.ts). The server owns
+ * retrieval, so the chunks the answer cites arrive as a `context` event.
+ */
+async function consumeAgentResponse(
+  body: { question: string; topK: number; useHybrid: boolean; history: { role: "user" | "assistant"; text: string }[] },
+  on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void }
+): Promise<{ raw: string; context: RetrievalResult[] }> {
+  let res: Response;
+  try {
+    res = await fetch("/api/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    console.error("[API /api/agent] network:", e);
+    throw new Error(e instanceof Error ? e.message : "Network error");
+  }
+  if (!res.ok || !res.body) {
+    const { parsed: errBody } = await readJsonOnce<{ error?: string }>(res);
+    const msg = errBody?.error || `Agent request failed (${res.status})`;
+    console.error("[API /api/agent]", res.status, msg);
+    throw new Error(msg);
+  }
+
+  let raw = "";
+  let context: RetrievalResult[] = [];
+  let failure: string | null = null;
+  const decoder = createEventDecoder((e) => {
+    if (e.type === "step") on.step(describeStep(e.step));
+    else if (e.type === "context") {
+      context = e.results;
+      on.context(e.results);
+    } else if (e.type === "delta") {
+      raw += e.text;
+      on.delta(raw.replace(/<metadata>[\s\S]*$/, "").trim());
+    } else if (e.type === "error") failure = e.message;
+  });
+  const reader = res.body.getReader();
+  const text = new TextDecoder();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      decoder.push(text.decode(value, { stream: true }));
+    }
+    decoder.push(text.decode());
+    decoder.end();
+  } catch (e) {
+    console.error("[API /api/agent] stream read failed:", e);
+    throw new Error(e instanceof Error ? e.message : "Agent stream interrupted");
+  } finally {
+    reader.releaseLock();
+  }
+  if (failure && !raw) throw new Error(failure);
+  let out = raw.trim();
+  if (!out.includes("<metadata>")) {
+    out += `\n\n<metadata>{"confidence":"medium","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
+  }
+  return { raw: out, context };
+}
+
 async function fetchRetrieve(params: {
   query: string;
   topK: number;
@@ -479,6 +546,7 @@ export default function RAGBase() {
   const [useHybridSearch, setUseHybridSearch] = useState(true);  // NEW: BM25 + Vector
   const [useRerank, setUseRerank] = useState(false);   // LLM listwise rerank (2nd stage)
   const [useRewrite, setUseRewrite] = useState(false); // LLM query rewrite before retrieval
+  const [useAgent, setUseAgent] = useState(false);     // corrective-RAG agent (/api/agent)
 
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -938,49 +1006,103 @@ export default function RAGBase() {
     ]);
 
     try {
-      const { results: retrieved, error: retrieveErr } = await fetchRetrieve({
-        query: question,
-        topK,
-        useHybrid: useHybridSearch,
-        rerank: useRerank,
-        rewrite: useRewrite,
-      });
-      if (retrieveErr) {
-        console.warn("[chat] retrieval failed; continuing with empty context:", retrieveErr);
-      }
-      let results = retrieved;
-      if (useHybridSearch) {
-        results = results.filter((r) => (r.vectorScore ?? 0) >= similarityThreshold);
-      } else {
-        results = results.filter((r) => (r.score ?? 0) >= similarityThreshold);
-      }
-      setLastRetrieved(results);
-
-      const contextBlock = results
-        .map(
-          (c, i) =>
-            `[Source ${i + 1}] (from: ${c.documentName}, chunk ${c.chunkIndex}; ` +
-            (useHybridSearch
-              ? `vector: ${((c.vectorScore ?? 0) * 100).toFixed(1)}%, bm25: ${c.bm25Score?.toFixed(2) || "N/A"}`
-              : `relevance: ${((c.score ?? 0) * 100).toFixed(1)}%`) +
-            `)\n${c.content}`
-        )
-        .join("\n\n");
-
+      const streamId = `stream_${Date.now()}`;
+      const patchStream = (
+        patch: (m: Extract<ChatMessage, { role: "assistant"; streaming: true }>) => ChatMessage
+      ) =>
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.role === "assistant" && m.streaming && m.id === streamId ? patch(m) : m
+          )
+        );
       const history = chatMessages.slice(-6);
-      const historyBlock = history.length
-        ? "\nRecent conversation:\n" +
-          history
-            .map((m) => {
-              if (m.role === "user") return `${m.role}: ${m.text}`;
-              if (m.streaming) return `${m.role}: ${m.streamText || ""}`;
-              return `${m.role}: ${m.text || ""}`;
-            })
-            .join("\n") + "\n"
-        : "";
+      let results: RetrievalResult[];
+      let fullRaw: string;
+      let agentSteps: string[] | undefined;
 
-      // Streaming-friendly prompt: answer first (streams live), metadata block at end (hidden during stream)
-      const prompt = `You are RAGBase, a document intelligence assistant. Answer using ONLY the retrieved context.
+      if (useAgent) {
+        // Agent mode: the server plans, retrieves, grades and (if needed) searches again,
+        // then streams the answer. Retrieval settings other than topK / hybrid don't apply.
+        agentSteps = [];
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: streamId,
+            role: "assistant",
+            streaming: true,
+            streamText: "",
+            agentSteps: [],
+            searchMode: useHybridSearch ? "hybrid" : "vector",
+            timestamp: new Date().toLocaleTimeString(),
+          },
+        ]);
+        const steps: string[] = agentSteps;
+        const r = await consumeAgentResponse(
+          {
+            question,
+            topK,
+            useHybrid: useHybridSearch,
+            history: history
+              .map((m) => ({
+                role: m.role,
+                text: (m.role === "user" ? m.text : m.streaming ? m.streamText : m.text || "").slice(0, 4000),
+              }))
+              .filter((m) => m.text),
+          },
+          {
+            step: (line) => {
+              steps.push(line);
+              patchStream((m) => ({ ...m, agentSteps: [...steps] }));
+            },
+            context: (c) => setLastRetrieved(c),
+            delta: (displayText) => patchStream((m) => ({ ...m, streamText: displayText })),
+          }
+        );
+        results = r.context;
+        fullRaw = r.raw;
+      } else {
+        const { results: retrieved, error: retrieveErr } = await fetchRetrieve({
+          query: question,
+          topK,
+          useHybrid: useHybridSearch,
+          rerank: useRerank,
+          rewrite: useRewrite,
+        });
+        if (retrieveErr) {
+          console.warn("[chat] retrieval failed; continuing with empty context:", retrieveErr);
+        }
+        results = retrieved;
+        if (useHybridSearch) {
+          results = results.filter((r) => (r.vectorScore ?? 0) >= similarityThreshold);
+        } else {
+          results = results.filter((r) => (r.score ?? 0) >= similarityThreshold);
+        }
+        setLastRetrieved(results);
+
+        const contextBlock = results
+          .map(
+            (c, i) =>
+              `[Source ${i + 1}] (from: ${c.documentName}, chunk ${c.chunkIndex}; ` +
+              (useHybridSearch
+                ? `vector: ${((c.vectorScore ?? 0) * 100).toFixed(1)}%, bm25: ${c.bm25Score?.toFixed(2) || "N/A"}`
+                : `relevance: ${((c.score ?? 0) * 100).toFixed(1)}%`) +
+              `)\n${c.content}`
+          )
+          .join("\n\n");
+
+        const historyBlock = history.length
+          ? "\nRecent conversation:\n" +
+            history
+              .map((m) => {
+                if (m.role === "user") return `${m.role}: ${m.text}`;
+                if (m.streaming) return `${m.role}: ${m.streamText || ""}`;
+                return `${m.role}: ${m.text || ""}`;
+              })
+              .join("\n") + "\n"
+          : "";
+
+        // Streaming-friendly prompt: answer first (streams live), metadata block at end (hidden during stream)
+        const prompt = `You are RAGBase, a document intelligence assistant. Answer using ONLY the retrieved context.
 ${historyBlock}
 Retrieved context:
 ---
@@ -1001,29 +1123,23 @@ Then end your response with EXACTLY this block (replace values):
 
 <metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
 
-      // Add a streaming placeholder message
-      const streamId = `stream_${Date.now()}`;
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: streamId,
-          role: "assistant",
-          streaming: true,
-          streamText: "",
-          searchMode: useHybridSearch ? "hybrid" : "vector",
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ]);
+        // Add a streaming placeholder message
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: streamId,
+            role: "assistant",
+            streaming: true,
+            streamText: "",
+            searchMode: useHybridSearch ? "hybrid" : "vector",
+            timestamp: new Date().toLocaleTimeString(),
+          },
+        ]);
 
-      const fullRaw = await consumeRagChatResponse(prompt, (displayText) => {
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.role === "assistant" && "id" in m && m.id === streamId
-              ? { ...m, streamText: displayText }
-              : m
-          )
+        fullRaw = await consumeRagChatResponse(prompt, (displayText) =>
+          patchStream((m) => ({ ...m, streamText: displayText }))
         );
-      });
+      }
 
       const { answer, metadata } = parseStreamedResponse(fullRaw);
 
@@ -1039,6 +1155,7 @@ Then end your response with EXACTLY this block (replace values):
         retrievedChunks: results,
         searchMode: useHybridSearch ? "hybrid" : "vector",
         timestamp: new Date().toLocaleTimeString(),
+        ...(agentSteps ? { agentSteps } : {}),
       };
 
       setChatMessages((prev) =>
@@ -1075,6 +1192,7 @@ Then end your response with EXACTLY this block (replace values):
                 retrievedChunks: [],
                 searchMode: m.searchMode,
                 timestamp: m.timestamp,
+                agentSteps: m.agentSteps,
               } satisfies Extract<ChatMessage, { role: "assistant"; streaming: false }>)
             : m
         )
@@ -1250,6 +1368,29 @@ ${doc.text.substring(0, 3000)}`
       fontFamily: "var(--font-mono), ui-monospace, monospace", textTransform: "uppercase", whiteSpace: "nowrap",
     }}>{mode === "hybrid" ? "⚡ Hybrid" : "◈ Vector"}</span>
   );
+
+  /** Agent-mode step list: live (all steps shown) while streaming, collapsible afterwards. */
+  const AgentTrace = ({ steps, live }: { steps: string[]; live: boolean }) => {
+    const list = (
+      <ol style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 3 }}>
+        {steps.map((s, i) => (
+          <li key={i} className="mono" style={{ fontSize: 11, color: "var(--text)", lineHeight: 1.5, display: "flex", gap: 6, minWidth: 0 }}>
+            <span style={{ color: "var(--accent)", flexShrink: 0 }}>✓</span>
+            <span style={{ overflowWrap: "anywhere" }}>{s}</span>
+          </li>
+        ))}
+      </ol>
+    );
+    if (live) return <div style={{ marginBottom: 8 }}>{list}</div>;
+    return (
+      <details style={{ marginBottom: 10 }}>
+        <summary className="mono" style={{ fontSize: 11, color: "var(--muted)", cursor: "pointer", marginBottom: 4 }}>
+          Agent trace ({steps.length} step{steps.length === 1 ? "" : "s"})
+        </summary>
+        {list}
+      </details>
+    );
+  };
 
   const ScoreBar = ({ score, max = 1 }: { score: number; max?: number }) => (
     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1917,8 +2058,10 @@ ${doc.text.substring(0, 3000)}`
                       ) : msg.streaming ? (
                         /* ─── Streaming message ─── */
                         <div style={{ maxWidth: "min(94%, 680px)", padding: "12px 16px", borderRadius: "16px 16px 16px 4px", background: "var(--panel)", border: "1px solid var(--border)" }}>
+                          {msg.agentSteps && <AgentTrace steps={msg.agentSteps} live />}
                           <div className="mono" style={{ fontSize: 12, color: "var(--primary-text)", marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
-                            <span style={{ animation: "pulse 1s infinite" }}>⟳</span> Generating…
+                            <span style={{ animation: "pulse 1s infinite" }}>⟳</span>{" "}
+                            {msg.agentSteps && !msg.streamText ? "Agent working…" : "Generating…"}
                           </div>
                           <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
                             {msg.streamText || " "}
@@ -1931,8 +2074,10 @@ ${doc.text.substring(0, 3000)}`
                           <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
                             <ConfBadge level={msg.confidence} />
                             <SearchModeBadge mode={msg.searchMode} />
+                            {msg.agentSteps && <span className="chip chip-info mono" style={{ fontSize: 11 }}>Agent</span>}
                             <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{msg.timestamp}</span>
                           </div>
+                          {msg.agentSteps && msg.agentSteps.length > 0 && <AgentTrace steps={msg.agentSteps} live={false} />}
                           <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.8, marginBottom: 10, whiteSpace: "pre-wrap" }}>
                             {renderTextWithCitations(msg.text, (sourceIdx) => {
                               const src = msg.retrievedChunks[sourceIdx];
@@ -2543,6 +2688,13 @@ ${doc.text.substring(0, 3000)}`
                         toggle: () => setUseRewrite((v) => !v),
                         desc: "An LLM expands your question with synonyms and normalized terms before embedding + BM25. The original question is still used for the answer.",
                         best: "Helps vague or short queries",
+                      },
+                      {
+                        label: "Agent mode (corrective RAG)",
+                        checked: useAgent,
+                        toggle: () => setUseAgent((v) => !v),
+                        desc: "A LangGraph agent splits multi-part questions into sub-searches, grades what came back, and runs one follow-up search if something is missing. Uses Top-K and hybrid; ignores reranking, rewriting and the threshold. 3–5 LLM calls per question.",
+                        best: "For multi-hop & cross-document questions",
                       },
                     ].map((opt) => (
                       <div

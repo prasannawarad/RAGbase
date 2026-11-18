@@ -19,6 +19,8 @@ export const LIMITS = {
   promptChars: 32_000,
   embedTexts: 100,
   embedTextChars: 8000,
+  historyTurns: 6,
+  historyTurnChars: 4000,
 } as const;
 
 const uuid = z.string().uuid();
@@ -48,6 +50,29 @@ export const chatSchema = z.object({
   prompt: z.string().min(1).max(LIMITS.promptChars),
 });
 export type ChatInput = z.infer<typeof chatSchema>;
+
+/**
+ * Agent mode: the client sends the *question*, not a prompt — the server owns retrieval and
+ * every prompt, so a caller can't inject arbitrary instructions or context.
+ */
+export const agentSchema = z.object({
+  question: z.string().trim().min(1).max(LIMITS.query),
+  topK: z.number().int().min(1).max(20).optional(),
+  useHybrid: z.boolean().optional(),
+  filterDocumentId: uuid.nullish(),
+  /** false = stop after the graph (context only, no answer LLM call) — for retrieval-only evals. */
+  answer: z.boolean().optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        text: z.string().max(LIMITS.historyTurnChars),
+      })
+    )
+    .max(LIMITS.historyTurns)
+    .optional(),
+});
+export type AgentInput = z.infer<typeof agentSchema>;
 
 export const embedSchema = z.object({
   texts: z.array(z.string().max(LIMITS.embedTextChars)).min(1).max(LIMITS.embedTexts),

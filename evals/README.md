@@ -30,6 +30,16 @@ npm run eval -- --category cross-doc,multi-hop   # subset by category (or --item
 A config is a base mode (`vector` | `hybrid`) plus optional `+rerank` and/or
 `+rewrite` stages — these map to the corresponding `/api/retrieve` flags.
 
+`+agent` (alone, e.g. `hybrid+agent`) sends each item through the corrective-RAG agent
+(`POST /api/agent`) instead of retrieve → chat. Its scored context is the chunks the answer
+cites, capped at `--topk` like the baseline. Rows also record `agent.rounds`, `agent.llmCalls`
+and the step trace. With `--retrieval-only` the agent skips the answer (`answer: false`) but
+still spends 2–3 small plan/grade LLM calls per item. Compare on the hard categories:
+
+```bash
+npm run eval -- --retrieval-only --configs hybrid,hybrid+agent --category multi-hop,cross-doc
+```
+
 Options: `--base http://localhost:3000`, `--dataset evals/dataset.json`,
 `--topk 5`.
 
