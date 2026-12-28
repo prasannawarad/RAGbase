@@ -4,9 +4,9 @@
 
 ---
 
-## 🔗 Live Demo
+## 🔗 Demo
 
-**Production:** [https://ragbase.prasannawarad.com](https://ragbase.prasannawarad.com) | [https://ragbase-gamma.vercel.app](https://ragbase-gamma.vercel.app)
+The hosted demo is offline for now, because its database can't be reached. You can still run RAGBase locally with your own keys (see **Setup** below), or read [how it works](https://prasannawarad.com/work/ragbase/).
 
 ---
 
@@ -220,8 +220,6 @@ Open: [http://localhost:3000](http://localhost:3000)
 npm run build
 npm start
 ```
-
-**Live:** [https://ragbase.prasannawarad.com](https://ragbase.prasannawarad.com) | [https://ragbase-gamma.vercel.app](https://ragbase-gamma.vercel.app)
 
 ---
 
