@@ -1,65 +1,71 @@
-import { z } from "zod";
-
 /**
- * Schemas for the JSON a model writes. Model output is untrusted input like any request body, but a
- * bad field must not cost the user the answer: each field falls back on its own, and only valid list
- * entries are kept. Used by the server (before sending) and the browser (before rendering).
+ * Checks for the JSON a model writes. Model output is untrusted input like any request body, but a bad
+ * field must not cost the user the answer: each field falls back on its own, and only valid list entries
+ * are kept. Used by the server (before sending) and the browser (before rendering).
+ *
+ * Plain checks rather than zod: this is the only validation the browser needs, and zod would add about
+ * 14 kB to the page.
  */
 
-const strings = (maxItems: number, maxChars: number) =>
-  z
-    .array(z.unknown())
-    .catch([])
-    .transform((list) =>
-      list
-        .filter((v): v is string => typeof v === "string" && v.trim() !== "")
-        .map((v) => v.trim().slice(0, maxChars))
-        .slice(0, maxItems)
-    );
+export type AnswerMetadata = {
+  confidence: "high" | "medium" | "low";
+  sources_used: number[];
+  key_entities: string[];
+  follow_up_questions: string[];
+};
 
-const oneOf = <T extends [string, ...string[]]>(values: T, fallback: T[number]) =>
-  z
-    .string()
-    .transform((v) => v.trim().toLowerCase())
-    .pipe(z.enum(values))
-    .catch(fallback as never);
+export type SummaryOutput = {
+  summary: string;
+  topics: string[];
+  key_entities: string[];
+  sentiment: "positive" | "neutral" | "negative";
+  complexity: "basic" | "intermediate" | "advanced";
+};
 
-const answerMetadataSchema = z.object({
-  confidence: oneOf(["high", "medium", "low"], "medium"),
-  sources_used: z
-    .array(z.unknown())
-    .catch([])
-    .transform((list) => [...new Set(list.filter((n): n is number => Number.isInteger(n) && (n as number) > 0))]),
-  key_entities: strings(30, 120),
-  follow_up_questions: strings(5, 300),
-});
-export type AnswerMetadata = z.infer<typeof answerMetadataSchema>;
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-const summarySchema = z.object({
-  summary: z.string().trim().min(1),
-  topics: strings(20, 120),
-  key_entities: strings(30, 120),
-  sentiment: oneOf(["positive", "neutral", "negative"], "neutral"),
-  complexity: oneOf(["basic", "intermediate", "advanced"], "intermediate"),
-});
-export type SummaryOutput = z.infer<typeof summarySchema>;
+const strings = (value: unknown, maxItems: number, maxChars: number): string[] =>
+  list(value)
+    .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+    .map((v) => v.trim().slice(0, maxChars))
+    .slice(0, maxItems);
 
-function parseJson(text: string): unknown {
+function oneOf<T extends string>(value: unknown, values: readonly T[], fallback: T): T {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return values.find((allowed) => allowed === v) ?? fallback;
+}
+
+/** The JSON object in `text`, or an empty one. */
+function parseObject(text: string): Record<string, unknown> {
   try {
-    return JSON.parse(text.replace(/```json|```/g, "").trim());
+    const value: unknown = JSON.parse(text.replace(/```json|```/g, "").trim());
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
 /** The contents of an answer's `<metadata>` block; anything unusable becomes a safe default. */
 export function parseAnswerMetadata(json: string): AnswerMetadata {
-  const parsed = answerMetadataSchema.safeParse(parseJson(json));
-  return parsed.success ? parsed.data : answerMetadataSchema.parse({});
+  const o = parseObject(json);
+  const isSource = (n: unknown): n is number => Number.isInteger(n) && (n as number) > 0;
+  return {
+    confidence: oneOf(o.confidence, ["high", "medium", "low"], "medium"),
+    sources_used: [...new Set(list(o.sources_used).filter(isSource))],
+    key_entities: strings(o.key_entities, 30, 120),
+    follow_up_questions: strings(o.follow_up_questions, 5, 300),
+  };
 }
 
 /** Null when there is no usable summary text at all. */
 export function parseSummary(raw: string): SummaryOutput | null {
-  const parsed = summarySchema.safeParse(parseJson(raw));
-  return parsed.success ? parsed.data : null;
+  const o = parseObject(raw);
+  if (typeof o.summary !== "string" || !o.summary.trim()) return null;
+  return {
+    summary: o.summary.trim(),
+    topics: strings(o.topics, 20, 120),
+    key_entities: strings(o.key_entities, 30, 120),
+    sentiment: oneOf(o.sentiment, ["positive", "neutral", "negative"], "neutral"),
+    complexity: oneOf(o.complexity, ["basic", "intermediate", "advanced"], "intermediate"),
+  };
 }
