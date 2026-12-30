@@ -299,8 +299,8 @@ Respond ONLY with JSON:
 {"faithfulness": 0.0, "answer_relevancy": 0.0, "context_relevance": 0.0, "correctness": ${item.expectedAnswer ? "0.0" : "null"}, "reasoning": "one or two sentences"}`;
   const judgePrompt = isolatedPrompt(
     instructions,
-    (quote) =>
-      `QUESTION:\n${quote(item.question)}\n\nRETRIEVED CONTEXT:\n${quote(context)}\n\nASSISTANT ANSWER:\n${quote(answer)}` +
+    (quote, ask) =>
+      `QUESTION:\n${ask(item.question)}\n\nRETRIEVED CONTEXT:\n${quote(context)}\n\nASSISTANT ANSWER:\n${quote(answer)}` +
       (item.expectedAnswer ? `\n\nREFERENCE ANSWER (ground truth):\n${quote(item.expectedAnswer)}` : "") +
       "\n\nRespond ONLY with the JSON scores."
   );

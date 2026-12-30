@@ -24,7 +24,7 @@ Respond ONLY with JSON: {"query": "rewritten search query"}`;
  * enabling rewrite can never break retrieval.
  */
 export async function rewriteQuery(query: string): Promise<string> {
-  const prompt = isolatedPrompt(REWRITE_INSTRUCTIONS, (quote) => `User question:\n${quote(query)}\n\nRespond ONLY with the JSON.`);
+  const prompt = isolatedPrompt(REWRITE_INSTRUCTIONS, (_quote, ask) => `User question:\n${ask(query)}\n\nRespond ONLY with the JSON.`);
 
   let raw: string;
   try {

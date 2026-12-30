@@ -32,8 +32,8 @@ export async function rerankDocs(
 
   const prompt = isolatedPrompt(
     RERANK_INSTRUCTIONS,
-    (quote) =>
-      `Question:\n${quote(query)}\n\nPassages:\n` +
+    (quote, ask) =>
+      `Question:\n${ask(query)}\n\nPassages:\n` +
       docs.map((d, i) => `[${i}]\n${quote(d.text.slice(0, MAX_PASSAGE_CHARS))}`).join("\n\n") +
       "\n\nRespond ONLY with the JSON."
   );

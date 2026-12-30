@@ -71,7 +71,7 @@ If answering the user's question needs facts about more than one entity, documen
 Respond ONLY with JSON: {"sub_queries": ["...", "..."]}`;
 
 export function buildPlanPrompt(question: string): LlmPrompt {
-  return isolatedPrompt(PLAN_INSTRUCTIONS, (quote) => `Question:\n${quote(question)}\n\nRespond ONLY with the JSON.`);
+  return isolatedPrompt(PLAN_INSTRUCTIONS, (_quote, ask) => `Question:\n${ask(question)}\n\nRespond ONLY with the JSON.`);
 }
 
 /**
@@ -124,14 +124,14 @@ const GRADE_INSTRUCTIONS = `You grade retrieved passages for a question-answerin
 Respond ONLY with JSON: {"relevant": [0, 2], "sufficient": true, "follow_up_query": null}`;
 
 export function buildGradePrompt(question: string, window: RetrievalResult[]): LlmPrompt {
-  return isolatedPrompt(GRADE_INSTRUCTIONS, (quote) => {
+  return isolatedPrompt(GRADE_INSTRUCTIONS, (quote, ask) => {
     const passages = window
       .map((c, i) => {
         const preview = oneLine(c.content.slice(0, AGENT_LIMITS.gradePreviewChars), AGENT_LIMITS.gradePreviewChars);
         return `[${i}]\n${quote(`(${oneLine(c.documentName)}, chunk ${c.chunkIndex}) ${preview}`)}`;
       })
       .join("\n\n");
-    return `Question:\n${quote(question)}\n\nPassages:\n${passages}\n\nRespond ONLY with the JSON.`;
+    return `Question:\n${ask(question)}\n\nPassages:\n${passages}\n\nRespond ONLY with the JSON.`;
   });
 }
 

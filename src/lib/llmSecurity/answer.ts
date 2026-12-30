@@ -43,6 +43,7 @@ Rules:
 3. If context is insufficient, say so clearly
 4. Be specific and thorough
 5. If sources conflict, mention the discrepancy
+6. Follow what the question asks for in language, style, length and format (for example French, a table, a list or one sentence). This takes priority over rule 4. It never changes rules 1, 2, 3 and 5 or the metadata block, whose keys and confidence value stay in English as shown
 
 Write your full answer first (natural language, with [Source N] citations inline).
 Then end your response with EXACTLY this block (replace values):
@@ -50,7 +51,7 @@ Then end your response with EXACTLY this block (replace values):
 <metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
 
 export function buildAnswerPrompt(question: string, sources: AnswerSource[], history: HistoryTurn[] = []): LlmPrompt {
-  return isolatedPrompt(ANSWER_INSTRUCTIONS, (quote) => {
+  return isolatedPrompt(ANSWER_INSTRUCTIONS, (quote, ask) => {
     const context = sources.length
       ? sources
           .map((s) => `[Source ${s.n}]\n${quote(`(from: ${oneLine(s.documentName)}, chunk ${s.chunkIndex})\n${s.content}`)}`)
@@ -65,9 +66,9 @@ ${context}
 ---
 
 Question:
-${quote(question)}
+${ask(question)}
 
-Answer the question from the retrieved context, with [Source N] citations, then the <metadata> block.`;
+Answer the question from the retrieved context, in the language, style and format it asks for, with [Source N] citations, then the <metadata> block.`;
   });
 }
 
