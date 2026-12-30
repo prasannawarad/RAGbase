@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildGradePrompt, buildPlanPrompt } from "@/lib/agent/prompts";
 import { buildAnswerPrompt, buildSummaryPrompt, fitContext, MAX_CONTEXT_CHARS, numberSources } from "@/lib/llmSecurity/answer";
 import { createAnswerFilter, filterTextStream } from "@/lib/llmSecurity/answerFilter";
-import { parseSummary } from "@/lib/llmSecurity/metadata";
+import { parseAnswerMetadata, parseSummary } from "@/lib/llmSecurity/metadata";
 import type { LlmPrompt } from "@/lib/llmSecurity/prompt";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
@@ -153,6 +153,26 @@ describe("answer filter", () => {
     ["[Source: annual report] [Source] [sic] arr[0] [Source 9 of the report", "[Source: annual report] [Source] [sic] arr[0] [Source 9 of the report", 0],
     ["a < b, <met, x  \n  y  ", "a < b, <met, x  \n  y  ", 0],
     ["", "", 0],
+    // Real gpt-oss-120b output: full-width brackets, narrow no-break spaces.
+    ["27 days**\u3010Source\u202f1\u3011.", "27 days**[Source 1].", 0],
+    ["finance portal\u30101\u3011.", "finance portal[Source 1].", 0],
+    ["hardware\u3010Source\u202f1\u3011\u3010Source\u202f2\u3011\u3010Source\u202f7\u3011.", "hardware[Source 1][Source 2].", 1],
+    ["700\u202fthousand, on\u2011call [Source\u202f2]", "700\u202fthousand, on\u2011call [Source\u202f2]", 0],
+    ["A\u30101\u2020L3-L5\u3011 b\u30109\u2020L3-L5\u3011 c\u30102\u2020source\u3011", "A[Source 1] b c[Source 2]", 1],
+    ["A\u30101, 3\u3011 b \u3010Source 1\u20119\u3011", "A[Source 1] [Source 3] b [Source 1] [Source 2] [Source 3]", 1],
+    ["\u91cd\u8981\u3010\u6ce8\u610f\u3011 \u30102024\u3011 \u3010\u3011", "\u91cd\u8981\u3010\u6ce8\u610f\u3011 \u30102024\u3011 \u3010\u3011", 0],
+    ["\uff3bSource 2\uff3d \uff3bSource 9\uff3d", "[Source 2]", 1],
+    // A bare ASCII number can be a footnote.
+    ["see [1], [9] and (9)", "see [1], [9] and (9)", 0],
+    // Invented citations in other shapes.
+    ["A [Source 9, chunk 2] [Source 1, chunk 9]", "A [Source 1, chunk 9]", 1],
+    ["A [Source No. 9] (Source 9) [ Source 9 ] [Source \uff19] [Source #9]", "A", 5],
+    ["A (Source 1) [Source No. 2]", "A (Source 1) [Source No. 2]", 0],
+    [`A [Source${" ".repeat(210)}9] b`, "A b", 1],
+    // Text that only looks like one.
+    ["[Source: 2023] (Source, 2019) cfg[source 5] [Source 3-1]", "[Source: 2023] (Source, 2019) cfg[source 5] [Source 3-1]", 0],
+    ["[Source: 9] soup[Source 9]", " soup", 2],
+    ["the [source code for this module, and 9 others] (sources vary)", "the [source code for this module, and 9 others] (sources vary)", 0],
   ])("%s", (input, output, dropped) => {
     expect(run(input)).toEqual({ out: output, dropped });
   });
@@ -174,6 +194,20 @@ describe("answer filter", () => {
     expect(run(input).out).toBe(output);
   });
 
+  it.each([
+    ["inline", "Put `<metadata>` first, then `</metadata>`."],
+    ["bare", "The <metadata> element holds data."],
+    ["with a body", 'Write <metadata>{"title":"x"}</metadata> in the head.'],
+    ["never closed", 'Start with <metadata>{ and go on.'],
+  ])("M6: text that mentions the tag survives, as does the real block (%s)", (_name, text) => {
+    const shown = text.replace("<metadata>", "<metadata >"); // clients hide everything from the exact tag on
+    expect(run(`${text}\nMore [Source 1].\n\n${META}`).out).toBe(`${shown}\nMore [Source 1].\n\n${CLEAN_META}`);
+  });
+
+  it("a mention is not held back until the end", () => {
+    expect(createAnswerFilter([1]).push("Use the `<metadata>` tag. It ")).toBe("Use the `<metadata >` tag. It");
+  });
+
   it("replaces malformed metadata with defaults", () => {
     expect(run('<metadata>{"key_entities":"x"}</metadata>').out).toBe(
       '<metadata>{"confidence":"medium","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>'
@@ -186,6 +220,7 @@ describe("answer filter", () => {
     expect(f.push(" [So")).toBe("");
     expect(f.push("me text]")).toBe(" [Some text]");
     expect(f.push(` [Source ${"a ".repeat(200)}`).length).toBeGreaterThan(200); // gives up on a runaway bracket
+    expect(createAnswerFilter([1]).push(`\u30101\u2020${"L3 ".repeat(500)}`).length).toBeGreaterThan(1000);
   });
 });
 
@@ -211,6 +246,13 @@ describe("filterTextStream", () => {
     await reader.cancel("gone");
     expect(cancelled).toBe("gone");
     expect((await pending).done).toBe(true);
+  });
+});
+
+describe("metadata written with typographic spaces", () => {
+  it("is still parsed, and the text inside it is untouched", () => {
+    const odd = '{\u202f"confidence":\u00a0"high\u202f",\u200b "sources_used": [1],\u202f"key_entities": ["45\u202fdays", "on\u2011call"]}';
+    expect(parseAnswerMetadata(odd)).toEqual({ confidence: "high", sources_used: [1], key_entities: ["45\u202fdays", "on\u2011call"], follow_up_questions: [] });
   });
 });
 

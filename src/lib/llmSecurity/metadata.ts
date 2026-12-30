@@ -35,14 +35,21 @@ function oneOf<T extends string>(value: unknown, values: readonly T[], fallback:
   return values.find((allowed) => allowed === v) ?? fallback;
 }
 
-/** The JSON object in `text`, or an empty one. */
-function parseObject(text: string): Record<string, unknown> {
+function tryJson(text: string): Record<string, unknown> | null {
   try {
-    const value: unknown = JSON.parse(text.replace(/```json|```/g, "").trim());
+    const value: unknown = JSON.parse(text);
     return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   } catch {
-    return {};
+    return null;
   }
+}
+
+/** The JSON object in `text`, or an empty one. */
+function parseObject(text: string): Record<string, unknown> {
+  const json = text.replace(/```json|```/g, "").trim();
+  // Models also put typographic spaces between tokens, where JSON allows only plain ones. Inside strings they stay.
+  const spaced = () => json.replace(/"(?:[^"\\]|\\.)*"|[^\S\n]|[\u200b\u2060]/g, (m) => (m[0] === '"' ? m : " "));
+  return tryJson(json) ?? tryJson(spaced()) ?? {};
 }
 
 /** The contents of an answer's `<metadata>` block; anything unusable becomes a safe default. */
