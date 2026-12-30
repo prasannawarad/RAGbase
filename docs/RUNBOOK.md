@@ -2,8 +2,12 @@
 
 Operating notes. Design reasoning is in `docs/ARCHITECTURE.md`.
 
-**What has been verified:** every `npm`, `docker compose`, `curl` and SQL command below was run against
-the local stack. Steps in the Supabase, Vercel, Groq, Google and Upstash **dashboards** (and anything
+**What has been verified:** the `npm`, `docker compose`, `curl` and SQL commands below were run against
+the local stack, except where a command is explicitly for a hosted project.
+
+**Which database a command hits:** a plain `npm run <script>` reads `.env.local`, which normally points at
+the **hosted** project. To act on the local stack use `npm run local -- <command>`. (`db:*` and
+`dev:local` are local already.) Steps in the Supabase, Vercel, Groq, Google and Upstash **dashboards** (and anything
 against a hosted project) are marked _(hosted, not verified here)_.
 
 ## 1. Environments
@@ -40,6 +44,8 @@ docker compose down
 ```
 
 Without `--env-file .env.local` the container has no LLM keys (drop the flag if the file does not exist).
+The image is only built through `npm run local`: a plain `docker compose build` stops with "Build args ...
+are required", so the hosted anon key in `.env.local` cannot end up in a local image.
 
 For a hosted project, build with its public values and pass secrets at run time only:
 
@@ -78,16 +84,40 @@ _(hosted, not verified here; the SQL itself is tested from scratch locally and i
    | 009 | fixes the ingestion claim so it honours its batch size |
 
 3. **005 backfill** (only if the project already has rows from before auth): they are invisible until
-   owned. Sign up once, then run `update public.documents set user_id = '<uuid>' where user_id is null;`
-   and the same for `public.chunks`, and run 005 again so `NOT NULL` applies. Or delete them.
+   owned. Create your user first (Authentication → Users → Add user; the new app is not deployed yet),
+   then run `update public.documents set user_id = '<uuid>' where user_id is null;` **and** the same for
+   `public.chunks`, and run 005 again so `NOT NULL` applies. Or delete the old rows.
 4. Set the environment variables in Vercel and deploy. Migrations go **before** the code that needs them.
 
-A project already on 007 needs only 008 and 009. Check what a database has:
+A project already on 007 needs only 008 and 009.
 
+### Re-running migrations
+
+Running the **whole sequence in order** is safe (CI does it twice). Do **not** re-run a single old file,
+whatever its header says:
+
+- **007 re-run means 009 must be re-run right after it.** 007 alone silently restores the old claim
+  function, which can claim a whole document at once.
+- **Never re-run 001 on its own.** After 006 it brings back a two-argument `match_chunks` that `anon` may
+  execute and that makes two-argument calls ambiguous. If it happened, run 006 again.
+- 005 on its own is fine (the backfill above needs it).
+
+### What does this database have?
+
+Run in the SQL editor (local: `docker exec -i supabase_db_ragbase psql -U postgres -d postgres`). It works
+on any state, including an empty database; each column says whether that migration's effect is present.
+
+<!-- migration-check -->
 ```sql
-select to_regclass('public.ingest_chunks') is not null as m007,
-       not has_table_privilege('authenticated','public.documents','truncate') as m008,
-       pg_get_functiondef('public.claim_ingest_batch'::regproc) ilike '%materialized%' as m009;
+select
+  to_regclass('public.chunks') is not null as "001-004",
+  exists (select 1 from pg_policies where schemaname = 'public' and policyname = 'documents_owner_all') as "005",
+  to_regclass('public.chunks_embedding_hnsw_idx') is not null as "006",
+  to_regclass('public.ingest_chunks') is not null as "007",
+  coalesce(not has_table_privilege('authenticated', to_regclass('public.documents'), 'truncate')
+       and not has_table_privilege('authenticated', to_regclass('public.ingest_chunks'), 'truncate'), false) as "008",
+  exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace
+           and proname = 'claim_ingest_batch' and prosrc ilike '%materialized%') as "009";
 ```
 
 ## 3. Restoring a paused Supabase project
@@ -97,8 +127,12 @@ fail while the app itself still loads.
 
 1. _(hosted)_ Dashboard → the project → **Restore**. Wait until it reports healthy. If the dashboard no
    longer offers a restore, download the backup it offers and load it into a new project.
-2. Check Auth answers: `curl "$SUPABASE_URL/auth/v1/health" -H "apikey: $NEXT_PUBLIC_SUPABASE_ANON_KEY"`
-   should return HTTP 200 with a GoTrue version.
+2. Check Auth answers: HTTP 200 with a GoTrue version. For the hosted project, export its URL and anon
+   key from the dashboard first:
+   `curl "$SUPABASE_URL/auth/v1/health" -H "apikey: $NEXT_PUBLIC_SUPABASE_ANON_KEY"`.
+   The same check against the local stack:
+   `npm run local -- bash -c 'curl "$SUPABASE_URL/auth/v1/health" -H "apikey: $NEXT_PUBLIC_SUPABASE_ANON_KEY"'`.
+   Then `curl "https://<your-domain>/api/health?deep=1"` should return 200 with `"database":"ok"`.
 3. Run the migration check above. If a new project was created, apply all migrations and update the URL
    and keys everywhere, then redeploy.
 
@@ -111,9 +145,10 @@ _(dashboard steps, not verified here)_
 |---|---|---|
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | host env, local `.env.local` | restart / redeploy |
 | Supabase anon key | host env (build time), local `.env.local` | rebuild required |
-| Supabase service-role key | local `.env.local` only (`npm run reembed`) | must not be on the host at all |
+| Supabase service-role key | local `.env.local` only (`npm run reembed -- --allow-remote`) | must not be on the host at all |
 | `UPSTASH_REDIS_REST_TOKEN` | host env | until updated, limits fall back to in-memory and caching errors are ignored |
 | Langfuse keys | host env | tracing is off without them |
+| `SENTRY_DSN` | host env | optional; without it server errors are only logged |
 
 If a secret was committed or exposed, rotate first and clean up afterwards; removing it from git history
 does not make it safe again.
@@ -127,11 +162,18 @@ does not make it safe again.
 | Search results look random | query embedding fell back to mock vectors (silent) | check `GEMINI_API_KEY` / quota; Langfuse `embed-query` shows `mock-fallback` |
 | 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the chat budget |
 
-If chunks were **stored** with mock vectors (`ALLOW_MOCK_EMBEDDINGS=true`), replace them once Gemini works:
+If chunks were **stored** with mock vectors (`ALLOW_MOCK_EMBEDDINGS=true`), replace them once Gemini works.
+`reembed` rewrites every user's vectors with the service-role key, so it prints its target and refuses a
+non-local one unless told otherwise (`--dry` too):
 
 ```bash
-npm run reembed -- --dry     # counts, writes nothing
-npm run reembed              # needs SUPABASE_SERVICE_ROLE_KEY and GEMINI_API_KEY
+# local stack
+npm run local -- npm run reembed -- --dry     # counts, writes nothing
+npm run local -- npm run reembed              # needs GEMINI_API_KEY
+
+# the hosted project configured in .env.local, on purpose
+npm run reembed -- --dry --allow-remote
+npm run reembed -- --allow-remote
 ```
 
 Cached retrieval responses (with Redis) expire within 5 minutes.
@@ -140,6 +182,8 @@ Cached retrieval responses (with Redis) expire within 5 minutes.
 
 The browser drives ingestion, so a closed tab pauses it; opening the app resumes it. If a document stays
 `queued`/`processing`, or is `failed`:
+
+Run in the SQL editor (local: `docker exec -i supabase_db_ragbase psql -U postgres -d postgres`).
 
 ```sql
 select id, name, status, chunks_done, chunk_count, error, updated_at
@@ -162,19 +206,27 @@ select document_id, count(*) as staged, max(attempts) as max_attempts, max(claim
   change; do not rewrite published history. Docker: run the previous image tag (tag images by commit).
 - **Database**: migrations are forward-only; there are no down scripts. Undo with a new numbered
   migration. 008 and 009 are compatible with older app code, so an app rollback needs no database change.
-  Rolling the app back to a version from before 005 is not possible without disabling RLS; do not.
+- **Do not roll the app back to a version from before 005.** That code used the service-role key, which
+  bypasses RLS, so every visitor would see everyone's documents; and its inserts carry no `user_id`, which
+  the `NOT NULL` constraint rejects.
 - Take a backup before running a migration on a project with data you care about.
 
-## 8. Troubleshooting builds
+## 8. Health checks and error reporting
 
-- **`next build` fails while fetching a font** (`An error occurred in next/font`, for example
-  `TypeError: Cannot read properties of null` in `src/app/layout.tsx`, or a failed Google Fonts fetch):
-  the fonts are downloaded at build time, so a network blip fails the build. Run the build again. If it
-  keeps failing, check that the build machine can reach `fonts.googleapis.com` and `fonts.gstatic.com`.
-- **Pages load without CSS in dev:** `npm run build` ran while `npm run dev` was up. Stop the dev server
-  and use `npm run dev:clean`.
-- **Docker build stops with "Build args ... are required":** run it through `npm run local --`, or pass
-  both `--build-arg NEXT_PUBLIC_SUPABASE_*` values.
+| URL | Answers | Use |
+|---|---|---|
+| `/api/health` | `200 {"status":"ok"}` if the process is serving; touches nothing | liveness (the Docker `HEALTHCHECK`) |
+| `/api/health?deep=1` | also checks the database (503 if it does not answer) and says which optional services are configured | readiness, uptime monitor; rate-limited to 10/min |
+
+Server errors are always logged as structured lines (`LOG_LEVEL` sets the threshold). Set `SENTRY_DSN`
+to also send them to Sentry; without it nothing is sent anywhere.
+
+## 9. Troubleshooting builds
+
+- **Pages load without CSS in dev:** `npm run build` ran while the dev server was up. Stop it, then
+  `rm -rf .next && npm run dev:local` (or `npm run dev:clean` if you work against the hosted project).
+- **Docker build stops with "Build args ... are required":** run it through `npm run local --`, or, for a
+  hosted image, pass both `--build-arg NEXT_PUBLIC_SUPABASE_*` values to `docker build`.
 - **Signed in, but every page redirects to `/login` in Docker:** the browser's Supabase URL and the
   server's `SUPABASE_URL` have different first host labels, so they look for differently named session
   cookies. See the note in `docker-compose.yml`.
