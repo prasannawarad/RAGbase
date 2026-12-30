@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { currentRequestContext, logger, scrubString, serializeError } from "@/lib/logger";
 
 /**
@@ -36,9 +37,22 @@ function toFrames(stack: string | undefined) {
     .reverse();
 }
 
-export async function reportError(message: string, error: unknown, fields: Record<string, unknown> = {}): Promise<void> {
+/**
+ * Logs immediately; delivery happens in the background. Request code calls `void reportError(...)`
+ * so a slow Sentry never delays a response. The returned promise never rejects.
+ */
+export function reportError(message: string, error: unknown, fields: Record<string, unknown> = {}): Promise<void> {
   logger.error(message, { ...fields, err: error });
+  const sent = send(message, error, fields);
+  try {
+    after(sent); // keeps a serverless instance alive until the event is delivered
+  } catch {
+    // Outside a request (tests, instrumentation): the promise just runs.
+  }
+  return sent;
+}
 
+async function send(message: string, error: unknown, fields: Record<string, unknown>): Promise<void> {
   const dsn = process.env.SENTRY_DSN?.trim();
   if (!dsn) return;
   const target = parseDsn(dsn);
@@ -65,6 +79,9 @@ export async function reportError(message: string, error: unknown, fields: Recor
         requestId: ctx?.requestId ?? tag(fields.requestId),
         route: ctx?.route ?? tag(fields.route),
         code: safe.code,
+        provider: safe.provider,
+        model: safe.model,
+        status: safe.status,
       },
     };
     const envelope = [{ event_id: eventId, sent_at: new Date().toISOString() }, { type: "event" }, event]

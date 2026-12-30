@@ -199,3 +199,41 @@ describe("adversarial error messages", () => {
     expect(clean('column "fts" of relation "chunks" does not exist')).toContain("chunks");
   });
 });
+
+describe("tester findings", () => {
+  it("M1: matches content words inside compound keys, scrubs object keys and stray messages", () => {
+    const out = JSON.stringify(
+      redact({
+        userQuery: SECRET_TEXT, chunkText: SECRET_TEXT, document_text: SECRET_TEXT, promptText: SECRET_TEXT,
+        userPrompt: SECRET_TEXT, rawContent: SECRET_TEXT, payload: SECRET_TEXT, title: SECRET_TEXT, name: SECRET_TEXT,
+        errors: [{ message: SECRET_TEXT }],
+        counts: { [EMAIL]: 1 },
+        chunkCount: 2, contextIds: ["c1"], embeddingSource: "gemini", resultCount: 3,
+      })
+    );
+    expect(out).not.toContain(SECRET_TEXT);
+    expect(out).not.toContain(EMAIL);
+    expect(JSON.parse(out)).toMatchObject({ chunkCount: 2, contextIds: ["c1"], embeddingSource: "gemini", resultCount: 3 });
+  });
+
+  it.each([
+    "https://a.test/cb#access_token=opaque123value",
+    "https://a.test/v?token_hash=opaque123value&type=x",
+    "password=opaque123value",
+    "client_secret: opaque123value",
+    "https://s3.test/o?X-Amz-Signature=opaque123value",
+    "apikey: opaque123value",
+    "Authorization: Basic opaque123value",
+  ])("M2: scrubs %j", (dirty) => {
+    expect(scrubString(dirty)).not.toContain("opaque123value");
+  });
+
+  it("M9: caller fields cannot overwrite time, level or msg", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const lines = capture();
+    logger.warn("real", { time: "then", level: "debug", msg: "fake" });
+    const r = JSON.parse(lines[0]!);
+    expect(r).toMatchObject({ level: "warn", msg: "real" });
+    expect(r.time).not.toBe("then");
+  });
+});

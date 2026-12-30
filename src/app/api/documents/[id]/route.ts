@@ -28,7 +28,7 @@ async function deleteDocument(
     await bumpUserCacheVersion(user.id);
     return NextResponse.json({ ok: true });
   } catch (e) {
-    await reportError("delete document failed", e);
+    void reportError("delete document failed", e);
     return apiError(500, "internal_error", "Failed to delete document");
   }
 }

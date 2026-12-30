@@ -11,7 +11,7 @@ import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
 import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
-import { deferCompletion, logger, setLogUser } from "@/lib/logger";
+import { deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { agentSchema } from "@/lib/api/schemas";
 
 /**
@@ -26,6 +26,9 @@ import { agentSchema } from "@/lib/api/schemas";
  */
 
 export const runtime = "nodejs";
+
+const providerOf = (model: string) =>
+  model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
 
 const FALLBACK_TEXT = `The answer could not be generated right now. Please try again or check server configuration.
 
@@ -62,20 +65,28 @@ async function agent(req: Request) {
     tags: ["agent", useHybrid ? "hybrid" : "vector"],
   });
   let llmCalls = 0;
+  let failedSearches = 0;
 
   const deps: AgentDeps = {
     // Embedding failure throws (counted as a failed search) instead of falling back to mock
     // vectors: near-random context would look like a confident answer.
     search: async (query) => {
-      // The graph swallows failed searches, so log here or an embedding outage is invisible.
-      const { embedding } = await embedQueryCached(query).catch((e) => {
-        logger.warn("agent search: query embedding failed", { err: e });
+      // The graph swallows failed searches, so record them here or an outage is invisible.
+      // Code and stage only: the message can quote the query.
+      let stage = "embedding";
+      try {
+        const { embedding } = await embedQueryCached(query);
+        stage = "database";
+        const docs = useHybrid
+          ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
+          : await vectorSearch(supabase, embedding, topK, filterDocumentId);
+        return await vectorDocsToRetrievalResults(supabase, docs);
+      } catch (e) {
+        failedSearches++;
+        const code = (e as { cause?: { code?: string } } | null)?.cause?.code;
+        logger.warn("agent search failed", { stage, code });
         throw e;
-      });
-      const docs = useHybrid
-        ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
-        : await vectorSearch(supabase, embedding, topK, filterDocumentId);
-      return vectorDocsToRetrievalResults(supabase, docs);
+      }
     },
     llm: async (name, prompt) => {
       llmCalls++;
@@ -106,7 +117,14 @@ async function agent(req: Request) {
   let provider: string | undefined;
   let rounds = 0;
   const complete = (outcome: "completed" | "aborted" | "error") =>
-    finish({ outcome, provider, rounds, llmCalls, mode: wantAnswer ? "stream" : "context-only" });
+    finish({
+      outcome,
+      provider,
+      rounds,
+      llmCalls,
+      mode: wantAnswer ? "stream" : "context-only",
+      ...(failedSearches > 0 && { failedSearches }),
+    });
 
   const onDisconnect = () => {
     abort.abort();
@@ -152,10 +170,11 @@ async function agent(req: Request) {
 
         const prompt = buildAnswerPrompt(question, context, history);
         const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
-        const { model, text, truncated } = await streamAnswer(prompt, answerOpts, groqModel, abort.signal, (t) =>
-          send({ type: "delta", text: t })
-        );
-        provider = model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
+        const { model, text, truncated } = await streamAnswer(prompt, answerOpts, groqModel, abort.signal, {
+          delta: (t) => send({ type: "delta", text: t }),
+          // Known as soon as a provider answers, so an abort mid-answer can still name it.
+          provider: (m) => (provider = providerOf(m)),
+        });
         if (truncated || model === "fallback") outcome = "error";
         llmCalls++;
         trace?.generation({ name: "answer", input: prompt, model, output: text, endTime: new Date() });
@@ -165,7 +184,7 @@ async function agent(req: Request) {
         send({ type: "done", model, rounds: final.round, llmCalls, ms });
       } catch (e) {
         outcome = "error";
-        await reportError("agent request failed", e);
+        void reportError("agent request failed", e);
         trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
         send({ type: "error", message: "Agent request failed" });
       } finally {
@@ -198,7 +217,7 @@ async function streamAnswer(
   opts: { temperature: number; maxOutputTokens: number },
   groqModel: string,
   signal: AbortSignal,
-  onDelta: (t: string) => void
+  on: { delta: (t: string) => void; provider: (model: string) => void }
 ): Promise<{ model: string; text: string; truncated?: boolean }> {
   const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
     [groqModel, () => openGroqChatTextStream(prompt, opts)],
@@ -209,6 +228,7 @@ async function streamAnswer(
     if (signal.aborted) return { model, text };
     try {
       const reader = (await open()).getReader();
+      on.provider(model);
       const stop = () => void reader.cancel().catch(() => {});
       if (signal.aborted) stop();
       else signal.addEventListener("abort", stop, { once: true });
@@ -219,14 +239,15 @@ async function streamAnswer(
         const t = dec.decode(value, { stream: true });
         if (t) {
           text += t;
-          onDelta(t);
+          on.delta(t);
         }
       }
       if (text) return { model, text };
     } catch (e) {
       if (signal.aborted) return { model, text };
       if (text) {
-        await reportError("agent answer stream failed mid-response", e, { model });
+        const failure = markProviderError(e, { provider: providerOf(model), model });
+        void reportError("agent answer stream failed mid-response", failure);
         return { model, text, truncated: true };
       }
       logger.warn("agent answer stream failed", { model, err: e });
@@ -241,15 +262,17 @@ async function streamAnswer(
     try {
       const text = (await gen()).trim();
       if (text) {
-        onDelta(text);
+        on.provider(model);
+        on.delta(text);
         return { model, text };
       }
     } catch (e) {
       logger.warn("agent answer generateText failed", { model, err: e });
     }
   }
-  await reportError("agent: all providers failed", new Error("all providers failed"));
-  onDelta(FALLBACK_TEXT);
+  void reportError("agent: all providers failed", new Error("all providers failed"));
+  on.provider("fallback");
+  on.delta(FALLBACK_TEXT);
   return { model: "fallback", text: FALLBACK_TEXT };
 }
 

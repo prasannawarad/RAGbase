@@ -30,7 +30,12 @@ const SENSITIVE_KEYS = new Set([
   "prompt", "prompts", "answer", "history", "messages", "input", "output", "body",
   "results", "documents", "docs", "rows", "embedding", "embeddings", "vector",
   "documentname", "docname", "filename", "details", "hint", "failedgeneration",
-  "auth", "key", "dsn", "headers",
+  "auth", "key", "dsn", "headers", "message",
+]);
+/** Any word of a compound key (userQuery, chunk_text) that marks it as content. */
+const SENSITIVE_WORDS = new Set([
+  "text", "texts", "content", "contents", "query", "queries", "question", "prompt", "prompts",
+  "payload", "snippet", "title", "name",
 ]);
 const SENSITIVE_PARTS = ["password", "passwd", "secret", "token", "apikey", "anonkey", "authorization", "cookie", "email"];
 
@@ -43,7 +48,9 @@ const PATTERNS: [RegExp, string][] = [
   [/eyJ[\w-]+\.[\w-]+\.[\w-]*/g, REDACTED],
   [/\bBearer\s+[^\s"',]+/gi, `Bearer ${REDACTED}`],
   [/\b(?:gsk_|sk-|pk-lf-|sb_secret_|sb_publishable_|AIza)[\w-]{8,}/g, REDACTED],
-  [/([?&](?:key|apikey|api_key|token|access_token|refresh_token|code)=)[^&\s"']+/gi, `$1${REDACTED}`],
+  [/([?&#](?:key|token|code|sig|signature)=)[^&\s"']+/gi, `$1${REDACTED}`],
+  [/\b((?:password|passwd|client_secret|token_hash|access_token|refresh_token|apikey|api_key|x-amz-signature)\s*[=:]\s*)[^&\s"',;]+/gi, `$1${REDACTED}`],
+  [/\bBasic\s+[A-Za-z0-9+/=_-]+/g, `Basic ${REDACTED}`],
   [/(:\/\/)[^/\s:@"']*:[^/\s@"']+@/g, `$1${REDACTED}@`],
   [/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}/g, "[email]"],
 ];
@@ -99,7 +106,8 @@ function scrubErrorMessage(name: string, message: string): string {
 
 function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase().replace(/[_-]/g, "");
-  return SENSITIVE_KEYS.has(k) || SENSITIVE_PARTS.some((p) => k.includes(p));
+  const words = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+  return SENSITIVE_KEYS.has(k) || words.some((w) => SENSITIVE_WORDS.has(w)) || SENSITIVE_PARTS.some((p) => k.includes(p));
 }
 
 export type SerializedError = {
@@ -108,9 +116,54 @@ export type SerializedError = {
   code?: string | number;
   status?: number;
   stack?: string;
+  type?: string;
+  provider?: string;
+  model?: string;
   cause?: unknown;
   errors?: unknown[];
 };
+
+// --- provider errors ---------------------------------------------------------------
+
+/**
+ * LLM and embedding providers can echo the prompt or document back in an error message, in any
+ * wording, so their free text is never logged. Errors are marked where the provider is called;
+ * a marked error serializes to the allowlisted fields below and nothing else. The message stays
+ * on the object, because ingest status and the eval harness's retry hints read it.
+ */
+const PROVIDER = Symbol.for("ragbase.providerError");
+
+export type ProviderInfo = { provider: string; model?: string; status?: number; code?: string | number; type?: string };
+
+export function markProviderError(error: unknown, info: ProviderInfo): Error {
+  const err = (typeof error === "object" && error !== null ? error : new Error(String(error))) as Error & {
+    [PROVIDER]?: ProviderInfo;
+  };
+  // First mark wins: the throw site knows the most.
+  if (!err[PROVIDER]) Object.defineProperty(err, PROVIDER, { value: info, configurable: true });
+  return err;
+}
+
+/** A short machine token (error code, type, name) or nothing. */
+const token = (v: unknown) => (typeof v === "string" && /^[A-Za-z][\w.-]{0,63}$/.test(v) ? scrubString(v) : undefined);
+
+function serializeProviderError(e: Record<string, unknown>, info: ProviderInfo): SerializedError {
+  // SDKs nest the body as `error` (Groq) or `error.error`.
+  const body = (e.error ?? {}) as Record<string, unknown>;
+  const inner = (body.error ?? body) as Record<string, unknown>;
+  const status = info.status ?? (typeof e.status === "number" ? e.status : undefined);
+  const code = typeof info.code === "number" ? info.code : (token(info.code) ?? token(e.code) ?? token(inner.code));
+  const type = token(info.type) ?? token(e.type) ?? token(inner.type);
+  return {
+    name: token(e.name) ?? "Error",
+    message: "provider request failed",
+    provider: info.provider,
+    ...(info.model && { model: info.model }),
+    ...(status !== undefined && { status }),
+    ...(code !== undefined && { code }),
+    ...(type && { type }),
+  };
+}
 
 /** Safe view of anything thrown: Error instances, PostgREST-style objects, strings. */
 export function serializeError(error: unknown, depth = 0, seen = new WeakSet<object>()): SerializedError {
@@ -121,6 +174,8 @@ export function serializeError(error: unknown, depth = 0, seen = new WeakSet<obj
   seen.add(error);
 
   const e = error as Record<string, unknown>;
+  const info = (error as { [PROVIDER]?: ProviderInfo })[PROVIDER];
+  if (info) return serializeProviderError(e, info);
   const name = typeof e.name === "string" && e.name ? e.name : "Error";
   const rawMessage = typeof e.message === "string" ? e.message : "";
   const out: SerializedError = { name: scrubString(name, 80), message: scrubErrorMessage(name, rawMessage) };
@@ -161,14 +216,15 @@ function walk(value: unknown, depth: number, seen: WeakSet<object>): unknown {
   } else {
     const obj: Fields = {};
     for (const key of Object.keys(value)) {
+      const safeKey = scrubString(key, 100);
       try {
         const v = (value as Fields)[key];
         if (v === undefined) continue;
-        if (isSensitiveKey(key)) obj[key] = v === null ? null : REDACTED;
-        else if (ERROR_KEYS.has(key) && v !== null) obj[key] = serializeError(v, depth + 1, seen);
-        else obj[key] = walk(v, depth + 1, seen);
+        if (isSensitiveKey(key)) obj[safeKey] = v === null ? null : REDACTED;
+        else if (ERROR_KEYS.has(key) && v !== null) obj[safeKey] = serializeError(v, depth + 1, seen);
+        else obj[safeKey] = walk(v, depth + 1, seen);
       } catch {
-        obj[key] = "[unreadable]";
+        obj[safeKey] = "[unreadable]";
       }
     }
     out = obj;
@@ -270,11 +326,11 @@ function emit(level: LogLevel, msg: string, fields?: Fields): void {
   const sink = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
   try {
     const ctx = storage.getStore();
+    const head = { time: new Date().toISOString(), level, msg: scrubString(msg) };
     const record = {
-      time: new Date().toISOString(),
-      level,
-      msg: scrubString(msg),
+      ...head, // first for readable key order, and again below so fields can't overwrite it
       ...(redact(fields ?? {}) as Fields),
+      ...head,
       // Context last: callers can't overwrite the correlation fields.
       ...(ctx && { requestId: ctx.requestId, route: ctx.route, method: ctx.method }),
       ...(ctx?.userId && { userId: ctx.userId }),

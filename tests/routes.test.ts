@@ -28,6 +28,7 @@ vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.searc
 import { GET as health } from "@/app/api/health/route";
 import { POST as embed } from "@/app/api/embed/route";
 import { POST as retrieve } from "@/app/api/retrieve/route";
+import { withRoute } from "@/lib/api/http";
 import { __resetGuardForTests } from "@/lib/apiGuard";
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -191,5 +192,23 @@ describe("GET /api/health", () => {
     for (let i = 0; i < 12; i++) last = (await health(req("?deep=1"))).status;
     expect(last).toBe(429);
     expect((await health(req())).status).toBe(200);
+  });
+});
+
+describe("tester findings", () => {
+  it("M3: a 200 that is not a PostgREST row array is not a healthy database", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://proj.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon-key-value");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>parked</html>", { status: 200 })));
+    expect((await health(new Request("http://localhost/api/health?deep=1"))).status).toBe(503);
+  });
+
+  it("M8: withRoute tags responses whose headers are immutable", async () => {
+    const res = await withRoute("/r", async () => Response.redirect("http://localhost/x", 302))(
+      new Request("http://localhost/r")
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("http://localhost/x");
+    expect(res.headers.get("x-request-id")).toBeTruthy();
   });
 });

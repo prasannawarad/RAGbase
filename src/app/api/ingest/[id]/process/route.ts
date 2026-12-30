@@ -35,7 +35,7 @@ async function embedForIngest(texts: string[]): Promise<number[][]> {
       return mockEmbeddingsForTexts(texts);
     }
     // The worker turns this into a retry or a failed document, so report it here or never.
-    await reportError("ingest embedding failed", e, { count: texts.length });
+    void reportError("ingest embedding failed", e, { count: texts.length });
     throw e;
   }
 }
@@ -60,19 +60,25 @@ async function processIngest(req: Request, context: { params: Promise<{ id: stri
 
   try {
     const retry = new URL(req.url).searchParams.get("retry") === "1";
-    const result = await processDocument(supabaseIngestStore(supabase, user.id), params.data.id, {
+    const store = supabaseIngestStore(supabase, user.id);
+    const writeChunks: typeof store.writeChunks = (doc, rows) =>
+      store.writeChunks(doc, rows).catch((e) => {
+        void reportError("ingest: writing chunks failed", e);
+        throw e;
+      });
+    const result = await processDocument({ ...store, writeChunks }, params.data.id, {
       embed: embedForIngest,
       retry,
     });
     if (!result) return apiError(404, "not_found", "Document not found");
     addLogFields({ documentId: params.data.id, ingestStatus: result.status, chunksDone: result.chunksDone });
-    // The worker catches embedding errors itself, so surface them here or they are never logged.
-    if (result.status === "failed") logger.warn("ingestion failed", { err: new Error(result.error) });
-    else if (result.retrying) logger.warn("ingestion step failed, will retry", { err: new Error(result.error) });
+    // result.error is not logged: it can be provider text. The cause was logged where it was thrown.
+    if (result.status === "failed") logger.warn("ingestion failed");
+    else if (result.retrying) logger.warn("ingestion step failed, will retry");
     if (result.status === "indexed") await bumpUserCacheVersion(user.id);
     return NextResponse.json(result);
   } catch (e) {
-    await reportError("ingestion step failed", e);
+    void reportError("ingestion step failed", e);
     return apiError(500, "internal_error", "Ingestion step failed");
   }
 }

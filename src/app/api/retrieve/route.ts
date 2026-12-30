@@ -158,7 +158,7 @@ async function retrieve(req: Request) {
       { headers: { "X-Cache": fresh ? "BYPASS" : "MISS" } }
     );
   } catch (e) {
-    await reportError("retrieval failed", e);
+    void reportError("retrieval failed", e);
     trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
     await flushTraces();
     return apiError(500, "internal_error", "Retrieval failed");

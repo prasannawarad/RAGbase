@@ -64,6 +64,9 @@ export type StreamEnd = {
  * cancels the source). Bytes are forwarded untouched. On completion and error `onEnd` is
  * awaited before the response closes, so serverless trace flushing still happens.
  *
+ * A failed source errors the response with a generic message: the framework prints whatever
+ * reaches it, and provider errors can contain the prompt. `onEnd` gets the original.
+ *
  * Pass the request's `signal`: a client that leaves before the response headers are sent gets
  * a stream that is never read or cancelled, and only the signal reveals it.
  */
@@ -118,7 +121,7 @@ export function tapTextStream(
       } catch (e) {
         if (ended) return;
         await end("error", e);
-        controller.error(e);
+        controller.error(new Error("upstream stream failed"));
       }
     },
     async cancel(reason) {

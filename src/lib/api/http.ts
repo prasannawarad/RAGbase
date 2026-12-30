@@ -111,10 +111,16 @@ export function withRoute<A extends unknown[]>(
         res = await handler(req, ...args);
       } catch (e) {
         ctx.deferred = false;
-        await reportError("unhandled route error", e);
+        void reportError("unhandled route error", e);
         res = apiError(500, "internal_error", "Internal server error");
       }
-      res.headers.set("x-request-id", ctx.requestId);
+      try {
+        res.headers.set("x-request-id", ctx.requestId);
+      } catch {
+        // Response.redirect() and fetch() responses have immutable headers: copy them.
+        res = new Response(res.body, res);
+        res.headers.set("x-request-id", ctx.requestId);
+      }
       if (!ctx.deferred) {
         // Quiet routes (liveness probes) only log at info level and above when something is wrong.
         if (options.quiet && res.status < 400) logger.debug("request completed", { status: res.status });

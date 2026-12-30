@@ -115,7 +115,7 @@ async function ingest(req: Request) {
       const winner = await findExisting();
       if (winner) return NextResponse.json({ document: toClientDocument(winner), duplicate: true });
     }
-    await reportError("ingest: document insert failed", error);
+    void reportError("ingest: document insert failed", error);
     return apiError(500, "internal_error", "Failed to create document", devDetails(error?.message));
   }
 
@@ -131,7 +131,7 @@ async function ingest(req: Request) {
     }));
     const { error: stageError } = await supabase.from("ingest_chunks").insert(rows);
     if (stageError) {
-      await reportError("ingest: staging chunks failed", stageError);
+      void reportError("ingest: staging chunks failed", stageError);
       // Cascade removes any staging rows already written.
       await supabase.from("documents").delete().eq("id", docId);
       return apiError(500, "internal_error", "Failed to queue chunks", devDetails(stageError.message));

@@ -47,7 +47,7 @@ async function listDocuments(req: Request) {
       totalChunks: count ?? 0,
     });
   } catch (error: unknown) {
-    await reportError("list documents failed", error);
+    void reportError("list documents failed", error);
     return apiError(500, "internal_error", "Request failed");
   }
 }
@@ -72,7 +72,7 @@ async function deleteAllDocuments(req: Request) {
     await bumpUserCacheVersion(user.id);
     return NextResponse.json({ ok: true });
   } catch (error: unknown) {
-    await reportError("delete all documents failed", error);
+    void reportError("delete all documents failed", error);
     return apiError(500, "internal_error", "Request failed");
   }
 }

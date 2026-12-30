@@ -31,8 +31,10 @@ async function checkDatabase(): Promise<"ok" | "unreachable" | "not_configured">
       cache: "no-store",
       signal: AbortSignal.timeout(DB_TIMEOUT_MS),
     });
-    if (res.ok) return "ok";
-    const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
+    const json: unknown = await res.json().catch(() => null);
+    // PostgREST answers a select with an array; any other 200 is something else listening there.
+    if (res.ok && Array.isArray(json)) return "ok";
+    const body = json as { code?: unknown } | null;
     if (res.status < 500 && typeof body?.code === "string" && /^[0-9A-Z]{5}$/.test(body.code)) return "ok";
     logger.warn("health: database check failed", { status: res.status, dbCode: body?.code });
   } catch (e) {

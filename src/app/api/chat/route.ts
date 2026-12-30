@@ -6,7 +6,7 @@ import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
 import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
-import { addLogFields, deferCompletion, logger, setLogUser } from "@/lib/logger";
+import { addLogFields, deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { chatSchema } from "@/lib/api/schemas";
 
 const GROQ_MODEL = groqModelName();
@@ -116,12 +116,13 @@ async function chat(req: Request) {
       });
       try {
         raw = await generateGroq(prompt, { temperature: 0.4, maxOutputTokens: 3000 });
-      } catch {
+      } catch (groqErr) {
+        logger.warn("summary: groq failed", { err: groqErr });
         try {
           model = GEMINI_MODEL;
           raw = await generateGemini(prompt, { temperature: 0.4, maxOutputTokens: 3000 });
         } catch (e) {
-          await reportError("summary: all providers failed", e);
+          void reportError("summary: all providers failed", e);
           addLogFields({ provider: "fallback", mode: "summary" });
           gen?.end({ output: null, level: "ERROR", statusMessage: "all providers failed" });
           await flushTraces();
@@ -151,8 +152,10 @@ async function chat(req: Request) {
       });
       const finish = deferCompletion();
       const tapped = tapTextStream(stream, async ({ text, outcome, bytes, error }) => {
-        if (outcome === "error") await reportError("chat stream failed mid-response", error, { model });
         finish({ provider: providerOf(model), model, mode: "stream", outcome, bytes });
+        if (outcome === "error") {
+          void reportError("chat stream failed mid-response", markProviderError(error, { provider: providerOf(model), model }));
+        }
         if (!trace) return;
         gen?.end({ output: text, ...(outcome !== "completed" && { level: "WARNING", statusMessage: outcome }) });
         trace.update({ output: { text, streamed: true, model, outcome } });
@@ -197,7 +200,7 @@ async function chat(req: Request) {
             await traceCompletion(text, GEMINI_MODEL);
             return jsonTextFromCompletion(text);
           } catch (geminiTextErr) {
-            await reportError("chat: all providers failed", geminiTextErr);
+            void reportError("chat: all providers failed", geminiTextErr);
             addLogFields({ provider: "fallback", mode: "text" });
             trace?.update({ output: { error: "all providers failed" } });
             await flushTraces();
@@ -207,7 +210,7 @@ async function chat(req: Request) {
       }
     }
   } catch (e) {
-    await reportError("chat request failed", e);
+    void reportError("chat request failed", e);
     return apiError(500, "internal_error", "Chat request failed");
   }
 }

@@ -93,7 +93,7 @@ export async function vectorSearch(
     match_count: limit,
     filter_document_id: filterDocumentId ?? null,
   });
-  if (error) throw new Error(`match_chunks: ${error.message}`);
+  if (error) throw new Error(`match_chunks: ${error.message}`, { cause: error });
   return ((data || []) as SearchRow[]).map(mapVectorRow);
 }
 
@@ -111,6 +111,6 @@ export async function hybridSearchDb(
     match_count: topK,
     filter_document_id: filterDocumentId ?? null,
   });
-  if (error) throw new Error(`hybrid_search_chunks: ${error.message}`);
+  if (error) throw new Error(`hybrid_search_chunks: ${error.message}`, { cause: error });
   return ((data || []) as SearchRow[]).map(mapHybridRow);
 }

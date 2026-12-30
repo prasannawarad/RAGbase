@@ -47,7 +47,7 @@ async function getChunks(
 
     return NextResponse.json({ chunks });
   } catch (e) {
-    await reportError("load chunks failed", e);
+    void reportError("load chunks failed", e);
     return apiError(500, "internal_error", "Failed to load chunks", { chunks: [] });
   }
 }

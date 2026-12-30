@@ -28,7 +28,7 @@ describe("tapTextStream", () => {
     const ends: StreamEnd[] = [];
     const boom = new Error("upstream died");
     const out = tapTextStream(source(["par"], { failWith: boom }), (e) => void ends.push(e));
-    await expect(new Response(out).text()).rejects.toThrow("upstream died");
+    await expect(new Response(out).text()).rejects.toThrow("upstream stream failed");
     expect(ends).toHaveLength(1);
     expect(ends[0]).toMatchObject({ outcome: "error", text: "par", error: boom });
   });
