@@ -119,7 +119,11 @@ export default function ChatView({
             <div ref={endRef} />
           </div>
 
-          {degraded && <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>}
+          {degraded && (
+            <div style={{ paddingBottom: 10 }}>
+              <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>
+            </div>
+          )}
           <div style={{ display: "flex", gap: 8, padding: "12px 0", borderTop: "1px solid var(--border)" }}>
             <input
               ref={inputRef}
