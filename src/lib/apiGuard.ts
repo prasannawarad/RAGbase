@@ -22,42 +22,49 @@ import { __resetRateLimitForTests, rateLimit } from "@/lib/rateLimit";
  *  - The origin check only constrains browsers (curl/servers send no Origin). That's
  *    fine: cross-site browser abuse is what it targets; floods are the rate limiter's job.
  *
- * Allowed origins:
- *  - localhost / 127.0.0.1 when NODE_ENV !== "production"
- *  - the deployment's own host (Vercel `VERCEL_URL`, `VERCEL_PROJECT_PRODUCTION_URL`)
- *  - any host in the optional `ALLOWED_ORIGINS` env (comma-separated, e.g.
- *    "https://ragbase.example.com,https://www.ragbase.example.com")
+ * Allowed origins (scheme + host + port must all match):
+ *  - localhost / 127.0.0.1 on any port when NODE_ENV !== "production"
+ *  - the deployment's own host over https (Vercel `VERCEL_URL`, `VERCEL_PROJECT_PRODUCTION_URL`)
+ *  - the optional `ALLOWED_ORIGINS` env (comma-separated, e.g. "https://ragbase.example.com"; an entry
+ *    without a scheme means https)
+ *
+ * ALLOWED_ORIGINS lists other addresses THIS app is served from, such as a custom domain. It does not
+ * turn on CORS: no route sends Access-Control-* headers, so a page on another origin fails its preflight
+ * and cannot read a response. The app has no cross-origin client, and the session cookie is SameSite=Lax.
  */
 
-function allowedHosts(): Set<string> {
-  const hosts = new Set<string>();
-  if (process.env.NODE_ENV !== "production") {
-    hosts.add("localhost");
-    hosts.add("127.0.0.1");
-  }
-  // Vercel system env vars are hostnames (no protocol).
-  for (const v of [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]) {
-    if (v?.trim()) hosts.add(v.trim().toLowerCase());
-  }
-  for (const raw of (process.env.ALLOWED_ORIGINS ?? "").split(",")) {
-    const entry = raw.trim();
-    if (!entry) continue;
-    hosts.add(hostOf(entry) ?? entry.toLowerCase());
-  }
-  return hosts;
-}
-
-/** Extract a lowercase hostname from a URL/origin string, or null if unparseable. */
-function hostOf(value: string): string | null {
+/** The origin of a URL, or null if unparseable ("null", the opaque origin, is unparseable). */
+function originOf(value: string): string | null {
   try {
-    return new URL(value).hostname.toLowerCase();
+    return new URL(value).origin;
   } catch {
     return null;
   }
 }
 
+function allowedOrigins(): Set<string> {
+  const entries = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    ...(process.env.ALLOWED_ORIGINS ?? "").split(","),
+  ];
+  const origins = new Set<string>();
+  for (const raw of entries) {
+    const entry = raw?.trim();
+    if (!entry) continue;
+    const origin = originOf(entry.includes("://") ? entry : `https://${entry}`);
+    // Non-web schemes all serialize to the opaque origin "null"; allowing that would match sandboxed pages.
+    if (origin && origin !== "null") origins.add(origin);
+  }
+  return origins;
+}
+
+function isLocalDev(origin: string): boolean {
+  return process.env.NODE_ENV !== "production" && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+
 /**
- * Returns a 403 response if the request comes from a browser page on a host that is
+ * Returns a 403 response if the request comes from a browser page on an origin that is
  * not in the allowlist. Requests with no Origin AND no Referer (curl, server-to-server)
  * are allowed through here — the rate limiter is their backstop.
  */
@@ -65,8 +72,8 @@ function checkOrigin(req: Request): NextResponse | null {
   const source = req.headers.get("origin") ?? req.headers.get("referer");
   if (!source) return null; // non-browser client; let the rate limiter handle it
 
-  const host = hostOf(source);
-  if (host && allowedHosts().has(host)) return null;
+  const origin = originOf(source);
+  if (origin && (isLocalDev(origin) || allowedOrigins().has(origin))) return null;
 
   return apiError(403, "forbidden", "Forbidden: cross-origin request");
 }
