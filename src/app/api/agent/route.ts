@@ -197,7 +197,7 @@ async function agent(req: Request) {
       } catch (e) {
         outcome = "error";
         void reportError("agent request failed", e);
-        trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
+        trace?.update({ output: { error: e instanceof Error ? e.name : "unknown" } }); // the message can quote content
         send({ type: "error", message: "Agent request failed" });
       } finally {
         await flushTraces();
