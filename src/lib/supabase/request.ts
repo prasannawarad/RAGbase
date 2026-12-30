@@ -3,6 +3,8 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { trackRefresh } from "@/lib/security/authFailure";
+import { SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
 import { getSupabaseAnonKey, getSupabaseProjectUrl } from "@/lib/supabase/env";
 
 /**
@@ -20,10 +22,14 @@ export async function createRequestClient(): Promise<SupabaseClient> {
     throw new Error("Missing SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) or NEXT_PUBLIC_SUPABASE_ANON_KEY");
   }
   const cookieStore = await cookies();
+  const refresh = trackRefresh();
   return createServerClient(url, anon, {
+    cookieOptions: SESSION_COOKIE_OPTIONS,
+    global: { fetch: refresh.fetch },
     cookies: {
       getAll: () => cookieStore.getAll(),
       setAll: (list) => {
+        if (refresh.failed()) return; // keep the session through an auth outage
         try {
           for (const { name, value, options } of list) cookieStore.set(name, value, options);
         } catch {

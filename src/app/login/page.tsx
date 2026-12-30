@@ -3,6 +3,7 @@
 import ThemeToggle from "@/components/ThemeToggle";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { continueAsGuest } from "@/app/login/guest";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 
 type Mode = "signin" | "signup";
@@ -53,10 +54,6 @@ export default function LoginPage() {
         () => setNotice("Check your inbox to confirm your email, then sign in.")
       );
     }
-  }
-
-  function continueAsGuest() {
-    void run(() => getSupabaseBrowser().auth.signInAnonymously());
   }
 
   return (
@@ -137,7 +134,7 @@ export default function LoginPage() {
 
         <button
           type="button"
-          onClick={continueAsGuest}
+          onClick={() => void run(() => continueAsGuest(getSupabaseBrowser()))}
           disabled={busy}
           className="w-full rounded-xl border border-[var(--border)] px-4 py-2.5 text-sm text-[var(--text-bright)] transition hover:bg-[var(--panel-hover)] disabled:opacity-50"
         >
