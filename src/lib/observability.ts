@@ -1,11 +1,15 @@
 import { Langfuse } from "langfuse";
 import type { LangfuseTraceClient } from "langfuse";
+import { traceMask } from "@/lib/llmSecurity/redact";
 import { bindRequestContext, logger } from "@/lib/logger";
 
 /**
  * Optional Langfuse tracing. Enabled only when LANGFUSE_SECRET_KEY and
  * LANGFUSE_PUBLIC_KEY are set — otherwise every helper is a no-op so the
  * app runs unchanged without an account.
+ *
+ * Inputs and outputs are redacted before they leave the process (see llmSecurity/redact.ts);
+ * LANGFUSE_RAW_CONTENT=true opts out.
  *
  * Server-side only (keys are secret); never import from "use client" modules.
  */
@@ -26,6 +30,7 @@ export function getLangfuse(): Langfuse | null {
     secretKey: process.env.LANGFUSE_SECRET_KEY,
     publicKey: process.env.LANGFUSE_PUBLIC_KEY,
     baseUrl: process.env.LANGFUSE_BASEURL || "https://cloud.langfuse.com",
+    mask: traceMask,
   });
   return client;
 }
