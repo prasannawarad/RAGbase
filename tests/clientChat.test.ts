@@ -116,3 +116,45 @@ describe("chat stream", () => {
     expect((await consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {})).interrupted).toBe(false);
   });
 });
+
+/** Clear, Clear All or leaving the page: the caller cancelled, so nothing here is an error worth reporting. */
+describe("cancelling an answer", () => {
+  const body = { question: "q", chunkIds: [], history: [] };
+  const modes = [
+    ["chat", (signal: AbortSignal, onDelta: () => void) => consumeRagChatResponse(body, onDelta, signal), "Half an ans"],
+    ["agent", (signal: AbortSignal, delta: () => void) =>
+      consumeAgentResponse({ question: "q", topK: 5, useHybrid: true, history: [] }, { step() {}, context() {}, delta }, signal),
+      encodeEvent({ type: "delta", text: "Half an ans" })],
+  ] as const;
+
+  /** Behaves like fetch: aborting the signal rejects the call or breaks the body. */
+  function abortableFetch(text: string) {
+    vi.stubGlobal("fetch", async (_path: string, init: RequestInit) => {
+      const signal = init.signal;
+      signal?.throwIfAborted();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(text));
+            if (signal) signal.addEventListener("abort", () => c.error(signal.reason));
+            else c.close();
+          },
+        }),
+        { headers: { "X-Chat-Stream": "1" } }
+      );
+    });
+  }
+
+  it.each(modes)("%s: rejects with the abort, not an interrupted answer, and logs nothing", async (_name, ask, text) => {
+    abortableFetch(text);
+    const cancel = new AbortController();
+    await expect(ask(cancel.signal, () => cancel.abort())).rejects.toMatchObject({ name: "AbortError" });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it.each(modes)("%s: cancelled before it starts", async (_name, ask, text) => {
+    abortableFetch(text);
+    await expect(ask(AbortSignal.abort(), () => {})).rejects.toMatchObject({ name: "AbortError" });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+});

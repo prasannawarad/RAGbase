@@ -54,12 +54,14 @@ function withMetadata(raw: string, interrupted: boolean): string {
 
 /**
  * RAG chat: reads Gemini stream (text/plain) or JSON fallback ({ mode: "text", text }).
+ * Aborting `signal` stops the server's LLM call and rejects with the abort reason: cancelled is not interrupted.
  * Calls onDelta with visible text (metadata block hidden while streaming). If the stream breaks after some
  * text arrived, that text is kept and marked `interrupted`; a response with no text throws, however it ended.
  */
 export async function consumeRagChatResponse(
   ask: ChatQuestion,
-  onDelta: (displayText: string) => void
+  onDelta: (displayText: string) => void,
+  signal?: AbortSignal
 ): Promise<{ raw: string; interrupted: boolean }> {
   let res: Response;
   try {
@@ -67,8 +69,10 @@ export async function consumeRagChatResponse(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode: "answer", ...ask }),
+      signal,
     });
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/chat] (stream) network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
@@ -99,6 +103,7 @@ export async function consumeRagChatResponse(
         onDelta(visibleText(raw));
       }
     } catch (e) {
+      signal?.throwIfAborted();
       console.error("[API /api/chat] stream read failed:", e);
       if (!visibleText(raw)) throw new Error(e instanceof Error ? e.message : "Chat stream interrupted");
       interrupted = true;
@@ -129,7 +134,8 @@ export async function consumeRagChatResponse(
  */
 export async function consumeAgentResponse(
   body: { question: string; topK: number; useHybrid: boolean; history: ChatTurn[] },
-  on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void }
+  on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void },
+  signal?: AbortSignal
 ): Promise<{ raw: string; context: RetrievalResult[]; interrupted: boolean }> {
   let res: Response;
   try {
@@ -137,8 +143,10 @@ export async function consumeAgentResponse(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/agent] network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
@@ -175,6 +183,7 @@ export async function consumeAgentResponse(
     decoder.push(text.decode());
     decoder.end();
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/agent] stream read failed:", e);
     failure = e instanceof Error ? e.message : "Agent stream interrupted";
   } finally {

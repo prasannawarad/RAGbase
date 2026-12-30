@@ -28,6 +28,9 @@ export function useChat({
   // Refs live here, not in ChatView: these effects must not re-run just because the view was re-opened.
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  /** Cancels the answer being generated. The server sees the disconnect and stops spending LLM quota. */
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => () => inFlight.current?.abort(), []);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -37,8 +40,13 @@ export function useChat({
     if (!loading && visible) inputRef.current?.focus();
   }, [loading, visible]);
 
+  /** Bumped by Clear: a question still being answered must not write into the new conversation. */
+  const conversation = useRef(0);
+
   const submit = async () => {
     if (!input.trim() || loading) return;
+    const started = conversation.current;
+    const cleared = () => conversation.current !== started;
     const question = input.trim();
     const { topK, similarityThreshold, useHybridSearch, useRerank, useRewrite, useAgent } = settings;
     const searchMode = useHybridSearch ? "hybrid" : "vector";
@@ -63,6 +71,7 @@ export function useChat({
         prev.map((m) => (m.role === "assistant" && m.streaming && m.id === streamId ? { ...m, ...changes } : m))
       );
 
+    const request = (inFlight.current = new AbortController());
     setInput("");
     setLoading(true);
     onError("");
@@ -92,9 +101,10 @@ export function useChat({
               steps.push(line);
               patchStream({ agentSteps: [...steps] });
             },
-            context: setSources,
+            context: (chunks) => void (cleared() || setSources(chunks)),
             delta: (streamText) => patchStream({ streamText }),
-          }
+          },
+          request.signal
         );
         results = r.context;
         ({ raw: fullRaw, interrupted } = r);
@@ -106,6 +116,7 @@ export function useChat({
           rerank: useRerank,
           rewrite: useRewrite,
         });
+        if (cleared()) return;
         if (retrieved.error) {
           console.warn("[chat] retrieval failed; continuing with empty context:", retrieved.error);
         }
@@ -116,9 +127,10 @@ export function useChat({
         setSources(results);
         startStream();
         const ask = { question, chunkIds: results.map((r) => r.id), history };
-        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(ask, (streamText) => patchStream({ streamText })));
+        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(ask, (streamText) => patchStream({ streamText }), request.signal));
       }
 
+      if (cleared()) return;
       const { answer, metadata } = parseStreamedResponse(fullRaw);
       const confidence = metadata.confidence || "medium";
       const finalEntry: FinalMessage = {
@@ -150,7 +162,9 @@ export function useChat({
         },
       ]);
     } catch (err: unknown) {
+      if (request.signal.aborted) return;
       console.error(err);
+      if (cleared()) return;
       setMessages((prev) =>
         prev.map((m) =>
           m.role === "assistant" && m.streaming
@@ -173,7 +187,7 @@ export function useChat({
       );
       onError(errorToMessage(err));
     } finally {
-      setLoading(false);
+      if (!cleared()) setLoading(false);
     }
   };
 
@@ -189,8 +203,11 @@ export function useChat({
   };
 
   const clearMessages = () => {
+    conversation.current++;
+    setLoading(false);
     setMessages([]);
     setDegraded(false);
+    inFlight.current?.abort();
   };
 
   const reset = () => {
