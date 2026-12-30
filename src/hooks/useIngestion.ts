@@ -65,7 +65,6 @@ export function useIngestion({
 
   const processDocuments = async (texts: SourceText[]) => {
     setProcessing(true);
-    onError("");
     setLog([]);
 
     try {
@@ -153,6 +152,7 @@ export function useIngestion({
 
   const uploadFiles = async (files: File[]) => {
     if (!files.length) return;
+    onError(""); // not in processDocuments: that would wipe the messages about files skipped below
     const texts: SourceText[] = [];
     for (const file of files) {
       const ext = (file.name.split(".").pop() ?? "").toLowerCase();
@@ -177,8 +177,10 @@ export function useIngestion({
     if (texts.length) void processDocuments(texts);
   };
 
-  const submitText = (name: string, text: string) =>
+  const submitText = (name: string, text: string) => {
+    onError("");
     void processDocuments([{ name: name || `Pasted Doc ${totalDocuments + 1}`, text, fileType: "text" }]);
+  };
 
   return { processing, step, progress, log, retry, uploadFiles, submitText };
 }
