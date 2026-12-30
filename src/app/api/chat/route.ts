@@ -9,7 +9,7 @@ import { reportError } from "@/lib/errorReporting";
 import { addLogFields, deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { chatSchema } from "@/lib/api/schemas";
 import { getDocument } from "@/lib/api/documents";
-import { buildAnswerPrompt, buildSummaryPrompt } from "@/lib/llmSecurity/answer";
+import { buildAnswerPrompt, buildSummaryPrompt, FIXED_ANSWERS, hasText } from "@/lib/llmSecurity/answer";
 import { createAnswerFilter, filterTextStream } from "@/lib/llmSecurity/answerFilter";
 import { parseSummary } from "@/lib/llmSecurity/metadata";
 import { loadSources } from "@/lib/llmSecurity/sources";
@@ -25,10 +25,6 @@ const GEMINI_MODEL = GEMINI_TEXT_MODEL;
 
 const providerOf = (model: string) => (model === GEMINI_MODEL ? "gemini" : "groq");
 
-const FALLBACK_TEXT = `The answer could not be generated right now. Please try again or check server configuration.
-
-<metadata>{"confidence":"low","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
-
 const FALLBACK_SUMMARY = {
   mode: "summary" as const,
   summary: "Summary unavailable. Please try again later.",
@@ -38,10 +34,12 @@ const FALLBACK_SUMMARY = {
   complexity: "intermediate",
 };
 
+const EMPTY_DOCUMENT_SUMMARY = { ...FALLBACK_SUMMARY, summary: "This document contains no text to summarize.", topics: [], complexity: "basic" };
+
 function jsonTextFromCompletion(text: string) {
   const trimmed = text.trim();
   if (!trimmed) {
-    return NextResponse.json({ mode: "text", text: FALLBACK_TEXT });
+    return NextResponse.json({ mode: "text", text: FIXED_ANSWERS.unavailable });
   }
   let out = trimmed;
   if (!out.includes("<metadata>")) {
@@ -86,6 +84,10 @@ async function chat(req: Request) {
     if (input.mode === "summary") {
       const document = await getDocument(auth.supabase, input.documentId);
       if (!document) return apiError(404, "not_found", "Document not found");
+      if (!document.text.trim()) {
+        addLogFields({ provider: "none", mode: "summary" });
+        return NextResponse.json(EMPTY_DOCUMENT_SUMMARY);
+      }
       const prompt = buildSummaryPrompt(document.text);
       const trace = startTrace("chat-summary", { input: { prompt }, tags: ["summary"] });
       let raw: string;
@@ -124,6 +126,10 @@ async function chat(req: Request) {
     const sources = await loadSources(auth.supabase, input.chunkIds);
     // Fewer than asked for: deleted chunks, ids the caller can't read, or a context over the size limit.
     if (sources.length < input.chunkIds.length) addLogFields({ sourcesMissing: input.chunkIds.length - sources.length });
+    if (!hasText(sources)) {
+      addLogFields({ provider: "none", mode: "stream" });
+      return new Response(FIXED_ANSWERS.nothingFound, { headers: streamHeaders });
+    }
     const prompt = buildAnswerPrompt(input.question, sources, input.history);
     const filter = createAnswerFilter(sources.map((s) => s.n));
     const filterFields = () => (filter.droppedCitations > 0 ? { droppedCitations: filter.droppedCitations } : {});
@@ -198,7 +204,7 @@ async function chat(req: Request) {
             addLogFields({ provider: "fallback", mode: "text" });
             trace?.update({ output: { error: "all providers failed" } });
             await flushTraces();
-            return NextResponse.json({ mode: "text", text: FALLBACK_TEXT });
+            return NextResponse.json({ mode: "text", text: FIXED_ANSWERS.unavailable });
           }
         }
       }

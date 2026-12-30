@@ -120,6 +120,7 @@ export async function consumeRagChatResponse(
     throw new Error(`Invalid chat response (${res.status})`);
   }
   if (data.mode === "text" && typeof data.text === "string") {
+    if (!visibleText(data.text)) throw new Error(NO_ANSWER);
     onDelta(visibleText(data.text));
     return { raw: data.text, interrupted: false };
   }

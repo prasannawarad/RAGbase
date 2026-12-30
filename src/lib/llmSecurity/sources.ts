@@ -20,7 +20,7 @@ type ChunkRow = {
  *
  * `n` is the position in the request, which is how the client numbers its source list. An id that is
  * missing (deleted, or another user's: the two look the same) leaves a gap instead of renumbering.
- * The schema caps ids at 50, far below PostgREST's silent 1,000-row limit.
+ * A repeated id is used once, at its first place. The schema caps ids at 50, far below PostgREST's silent 1,000-row limit.
  */
 export async function loadSources(supabase: SupabaseClient, chunkIds: string[]): Promise<AnswerSource[]> {
   if (!chunkIds.length) return [];
@@ -46,7 +46,9 @@ export async function loadSources(supabase: SupabaseClient, chunkIds: string[]):
   );
   const byId = new Map(named.map((r) => [r.id, r]));
   const found = chunkIds.flatMap((id, i) => {
-    const r = byId.get(id.toLowerCase());
+    const key = id.toLowerCase();
+    const r = byId.get(key);
+    byId.delete(key);
     return r ? [{ n: i + 1, documentName: r.documentName, chunkIndex: r.chunkIndex, content: r.content }] : [];
   });
   return fitContext(found);

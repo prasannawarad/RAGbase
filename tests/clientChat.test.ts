@@ -111,8 +111,12 @@ describe("chat stream", () => {
     await expect(ask(parts)).rejects.toThrow("no answer");
   });
 
+  const JSON_TYPE = { "Content-Type": "application/json" };
   it("JSON fallback is complete", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: `Hi ${META}` })));
+    // M3: a full answer that is nothing but metadata is a failure too, not an empty bubble.
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: ` ${META}` }), { headers: JSON_TYPE }));
+    await expect(consumeRagChatResponse({ question: "q", chunkIds: [], history: [] }, () => {})).rejects.toThrow("no answer");
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: `Hi ${META}` }), { headers: JSON_TYPE }));
     expect((await consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {})).interrupted).toBe(false);
   });
 });

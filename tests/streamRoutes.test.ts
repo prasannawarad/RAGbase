@@ -15,7 +15,9 @@ vi.mock("@/lib/groq", () => ({ groqModelName: () => "groq-m", generateText: m.gr
 vi.mock("@/lib/gemini", () => ({ GEMINI_TEXT_MODEL: "gemini-m", generateText: m.gemini, openGeminiChatTextStream: m.geminiStream }));
 vi.mock("@/lib/embedCache", () => ({ embedQueryCached: m.embed }));
 vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.search }));
-vi.mock("@/lib/vectorDocsToRetrieval", () => ({ vectorDocsToRetrievalResults: async () => [] }));
+vi.mock("@/lib/vectorDocsToRetrieval", () => ({
+  vectorDocsToRetrievalResults: async () => [{ id: "c", documentId: "d", documentName: "d", chunkIndex: 0, content: "text", contentSnippet: "" }],
+}));
 vi.mock("@/lib/llmSecurity/sources", () => ({
   loadSources: async (_db: unknown, ids: string[]) => ids.map((_id, i) => ({ n: i + 1, documentName: "d", chunkIndex: 0, content: "text" })),
 }));
@@ -167,7 +169,7 @@ describe("the client leaves", () => {
 describe("chat", () => {
   it("I1: a mid-stream provider error leaks nothing and still reads as truncated", async () => {
     m.groqStream.mockImplementation(async () => stream(new Error("echo: PRIVATE SENTENCE")));
-    const res = await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] }));
+    const res = await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: ["11111111-1111-4111-8111-111111111111"] }));
     await expect(res.text()).rejects.toThrow("upstream stream failed");
     expect(lines.join()).not.toContain("PRIVATE");
     expect(completion()).toMatchObject({ outcome: "error", provider: "groq" });
@@ -185,7 +187,7 @@ describe("chat", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     m.groqStream.mockImplementation(async () => stream(new Error("x")));
     const started = Date.now();
-    await expect((await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] }))).text()).rejects.toThrow();
+    await expect((await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: ["11111111-1111-4111-8111-111111111111"] }))).text()).rejects.toThrow();
     expect(Date.now() - started).toBeLessThan(500);
     expect(completion().durationMs).toBeLessThan(500);
   });

@@ -24,7 +24,12 @@ vi.mock("@/lib/groq", () => ({
 vi.mock("@/lib/gemini", () => ({ GEMINI_TEXT_MODEL: "gemini-m", generateText: vi.fn(), openGeminiChatTextStream: m.geminiStream, embedTexts: vi.fn() }));
 vi.mock("@/lib/embedCache", () => ({ embedQueryCached: m.embed }));
 vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.search }));
-vi.mock("@/lib/vectorDocsToRetrieval", () => ({ vectorDocsToRetrievalResults: async () => [] }));
+vi.mock("@/lib/vectorDocsToRetrieval", () => ({
+  vectorDocsToRetrievalResults: async () => [{ id: "c", documentId: "d", documentName: "d", chunkIndex: 0, content: "text", contentSnippet: "" }],
+}));
+vi.mock("@/lib/llmSecurity/sources", () => ({
+  loadSources: async (_db: unknown, ids: string[]) => ids.map((_id, i) => ({ n: i + 1, documentName: "d", chunkIndex: 0, content: "text" })),
+}));
 vi.mock("@/lib/ingestStore", async (original) => ({
   ...(await original<typeof import("@/lib/ingestStore")>()),
   supabaseIngestStore: () => m.store,
@@ -84,7 +89,7 @@ afterEach(() => {
 
 describe("R1: background error delivery is registered from stream callbacks", () => {
   it("chat", async () => {
-    const res = await scope.run(true, () => chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] })));
+    const res = await scope.run(true, () => chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: ["11111111-1111-4111-8111-111111111111"] })));
     await later();
     await expect(res.text()).rejects.toThrow();
     expect(registered).toBe(1);

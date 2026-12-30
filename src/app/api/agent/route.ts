@@ -13,7 +13,7 @@ import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
 import { deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { agentSchema } from "@/lib/api/schemas";
-import { buildAnswerPrompt, fitContext, numberSources } from "@/lib/llmSecurity/answer";
+import { buildAnswerPrompt, FIXED_ANSWERS, fitContext, hasText, numberSources } from "@/lib/llmSecurity/answer";
 import { createAnswerFilter } from "@/lib/llmSecurity/answerFilter";
 import type { LlmPrompt } from "@/lib/llmSecurity/prompt";
 
@@ -32,10 +32,6 @@ export const runtime = "nodejs";
 
 const providerOf = (model: string) =>
   model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
-
-const FALLBACK_TEXT = `The answer could not be generated right now. Please try again or check server configuration.
-
-<metadata>{"confidence":"low","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
 
 function dailyLimit(envName: string, fallback: number): number {
   const n = Number(process.env[envName]);
@@ -184,6 +180,16 @@ async function agent(req: Request) {
           return;
         }
 
+        if (!hasText(context)) {
+          const text = failedSearches > 0 ? FIXED_ANSWERS.searchFailed : FIXED_ANSWERS.nothingFound;
+          const ms = Date.now() - started;
+          provider = "none";
+          trace?.update({ output: { text, rounds: final.round, llmCalls, ms, contextIds: [] } });
+          send({ type: "delta", text });
+          send({ type: "done", model: "none", rounds: final.round, llmCalls, ms });
+          return;
+        }
+
         const sources = numberSources(context);
         const prompt = buildAnswerPrompt(question, sources, history);
         const answerOpts = { temperature: 0.3, maxOutputTokens: 3000, signal: abort.signal };
@@ -301,8 +307,8 @@ async function streamAnswer(
   }
   void reportError("agent: all providers failed", new Error("all providers failed"));
   on.provider("fallback");
-  on.delta(FALLBACK_TEXT);
-  return { model: "fallback", text: FALLBACK_TEXT, droppedCitations: 0 };
+  on.delta(FIXED_ANSWERS.unavailable);
+  return { model: "fallback", text: FIXED_ANSWERS.unavailable, droppedCitations: 0 };
 }
 
 export const POST = withRoute("/api/agent", agent);

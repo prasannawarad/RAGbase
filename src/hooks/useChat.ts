@@ -118,7 +118,9 @@ export function useChat({
         });
         if (cleared()) return;
         if (retrieved.error) {
-          console.warn("[chat] retrieval failed; continuing with empty context:", retrieved.error);
+          // Asking with no sources would answer "nothing found in your documents", which is not what happened.
+          startStream();
+          throw new Error(retrieved.error);
         }
         setDegraded(retrieved.degraded);
         results = retrieved.results.filter(

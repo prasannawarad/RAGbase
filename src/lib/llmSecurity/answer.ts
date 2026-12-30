@@ -81,3 +81,20 @@ export function buildSummaryPrompt(text: string): LlmPrompt {
     (quote) => `Document (first ${SUMMARY_CHARS} chars):\n${quote(text.slice(0, SUMMARY_CHARS))}\n\nRespond ONLY with the JSON summary.`
   );
 }
+
+const NO_METADATA = `<metadata>{"confidence":"low","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
+
+/**
+ * Fixed answers, in the same format as a generated one. The eval harness compares against these, so a run
+ * in which no model answered can't be scored as if one had.
+ */
+export const FIXED_ANSWERS = {
+  /** Every provider failed. */
+  unavailable: `The answer could not be generated right now. Please try again or check server configuration.\n\n${NO_METADATA}`,
+  /** No passages to answer from. Sent without an LLM call: with no context there is nothing to ground an answer in. */
+  nothingFound: `I found nothing in your documents to answer this from. Try rephrasing the question, or check that the right document is uploaded and indexed.\n\n${NO_METADATA}`,
+  /** Agent only: "nothing found" would be a false claim. */
+  searchFailed: `Your documents could not be searched right now. Please try again.\n\n${NO_METADATA}`,
+} as const;
+
+export const hasText = (sources: { content: string }[]) => sources.some((s) => s.content.trim() !== "");
