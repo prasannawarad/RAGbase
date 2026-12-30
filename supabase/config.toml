@@ -1,0 +1,68 @@
+# Local Supabase stack (Supabase CLI, pinned in package.json: `npm run db:start`).
+# Only what RAGBase uses runs: Postgres, PostgREST (the Data API) and Auth, behind the API gateway.
+# These settings affect local development only; a hosted project is configured in its dashboard
+# (see docs/RUNBOOK.md).
+
+project_id = "ragbase"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 17
+
+[db.migrations]
+enabled = true
+
+[db.seed]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = [
+  "http://localhost:3000/**",
+  "http://127.0.0.1:3000/**",
+  "http://localhost:3103/**",
+  "http://127.0.0.1:3103/**",
+]
+enable_signup = true
+# The login page's "Continue as guest" button.
+enable_anonymous_sign_ins = true
+minimum_password_length = 6
+
+[auth.rate_limit]
+# Raised from the defaults (30) so repeated local test runs are not throttled.
+anonymous_users = 500
+sign_in_sign_ups = 500
+token_refresh = 500
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false
+
+# Not used by the app.
+[realtime]
+enabled = false
+
+[studio]
+# Set to true for a local table browser on http://127.0.0.1:54323.
+enabled = false
+
+[local_smtp]
+enabled = false
+
+[storage]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[analytics]
+enabled = false

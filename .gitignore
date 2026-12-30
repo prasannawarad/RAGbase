@@ -28,6 +28,7 @@ yarn-debug.log*
 yarn-error.log*
 
 # env files
+.env
 .env*.local
 
 # vercel
@@ -39,7 +40,12 @@ yarn-error.log*
 # evals (local golden dataset + run outputs)
 /evals/dataset*.json
 !/evals/dataset.example.json
+!/evals/dataset.fixtures.json
 /evals/results/
 
 # superpowers brainstorming mockups
 .superpowers/
+
+# supabase CLI local state
+/supabase/.temp/
+/supabase/.branches/

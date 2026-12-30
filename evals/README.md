@@ -16,6 +16,25 @@ tweaks) to know whether the change actually helped.
    unanswerable question to test refusal behavior.
 4. `GROQ_API_KEY` must be set in `.env.local` (the judge runs on Groq).
 
+## Committed fixture corpus (no private documents needed)
+
+`evals/fixtures/` holds five short documents about a fictional company, and
+`evals/dataset.fixtures.json` 20 questions about them across all six categories.
+`tests/evalFixtures.test.ts` checks that every evidence phrase survives chunking.
+
+```bash
+export EVAL_EMAIL=eval@example.test EVAL_PASSWORD='choose-one'
+npm run db:start
+npm run dev:local                                  # terminal 1 (needs GEMINI_API_KEY in .env.local)
+npm run local -- npm run eval:seed                 # terminal 2: create the account, ingest the corpus
+npm run local -- npm run eval:fixtures -- --retrieval-only --mode both
+```
+
+`eval:seed` refuses a non-local app or Supabase project unless you pass `--allow-remote`. It is
+safe to re-run (identical text is deduplicated); use `-- --reset` to delete and re-ingest.
+Without a Gemini key, start the app with `ALLOW_MOCK_EMBEDDINGS=true` to exercise the plumbing only:
+**retrieval scores from mock embeddings mean nothing**, and `--reset` afterwards once you have a key.
+
 ## Run
 
 ```bash
