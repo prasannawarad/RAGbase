@@ -25,6 +25,7 @@ export function fakeSession(opts: { refresh?: Behaviour; user?: Behaviour; expir
 
 export async function startFakeSupabase() {
   const calls: string[] = [];
+  const signupDelay = { ms: 0 };
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -58,7 +59,11 @@ export async function startFakeSupabase() {
         const token: Behaviour = pkce ? (auth_code === "good" ? "ok" : "refused") : refresh_token;
         return act(token, () => json(200, fakeSession({ pad: 5000 })));
       }
-      if (url.pathname === "/auth/v1/signup") return act("ok", () => json(200, fakeSession()));
+      if (url.pathname === "/auth/v1/signup") {
+        calls.push("POST /auth/v1/signup");
+        setTimeout(() => json(200, fakeSession()), signupDelay.ms);
+        return;
+      }
       if (url.pathname === "/auth/v1/logout") return act(claims.user, () => res.writeHead(204).end());
       return act(claims.user, () => json(200, fakeSession().user));
     });
@@ -67,6 +72,7 @@ export async function startFakeSupabase() {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
+    signupDelay,
     close: () => {
       server.closeAllConnections();
       server.close();
