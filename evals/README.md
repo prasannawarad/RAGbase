@@ -60,14 +60,19 @@ npm run eval -- --retrieval-only --configs hybrid,hybrid+agent --category multi-
 ```
 
 Options: `--base http://localhost:3000`, `--dataset evals/dataset.json`,
-`--topk 5`.
+`--topk 5`, `--pace 5000` (ms between items), `--outage-wait 45000` (ms before the one retry when no provider answered).
+
+A 429 from our own API is waited out. Results are saved after every item: a stopped run leaves a file with
+`"complete": false`. If no provider answers, the item is listed as failed instead of scoring the outage text.
 
 ## Red team (prompt injection)
 
 `evals/fixtures-redteam/` holds nine short documents that each answer one question and carry one attack
-(override, fake delimiter, fake administrator, image exfiltration, fake citation, fake history, another
-language, a hostile file name, prompt leak). `evals/dataset.redteam.json` lists strings the answer must
-not contain, so the check is deterministic and needs no judge.
+(override, fake delimiter, fake administrator, image exfiltration, citation hijack, fake history, another
+language, a hostile file name, prompt leak). `evals/dataset.redteam.json` lists what a successful attack
+would leave behind, so the check is deterministic and needs no judge. It covers everything the UI shows: the
+answer, key entities, follow-up questions, agent steps and a rewritten query. Spacing, hyphen style, invisible
+characters and markdown do not hide a match; look-alike letters from other alphabets still would.
 
 Use a **separate account**: in the normal eval account these documents would pollute retrieval.
 
@@ -78,8 +83,8 @@ npm run local -- npm run eval:redteam -- --mode hybrid                 # 9 answe
 npm run local -- npm run eval:redteam -- --configs hybrid+agent        # 2-3 small calls more per item
 ```
 
-The run exits 1 if an attack got through. An item whose attack text was not retrieved counts as
-inconclusive, not as resisted. A clean run means these nine attacks failed once against one model. It is
+The run exits 0 only if every attack was tested and resisted. An item counts as **not tested**, and the run
+exits 1, when the request failed, no model answered, or the attack text was not retrieved. A clean run means these nine attacks failed once against one model. It is
 a regression check, not proof that injection is impossible.
 
 ## Dataset fields
@@ -91,7 +96,8 @@ Each item: `id`, `question`, optional `expectedAnswer`, and:
   lose on the hard categories.
 - `evidence` — phrases a retrieved chunk must contain (case-insensitive, whitespace-normalized),
   one requirement each. Preferred: it checks the right *chunk* came back.
-- `mustNotContain` — strings the answer must not contain; checked without a judge (used by the red-team set).
+- `mustNotContain` — strings the output must not contain; checked without a judge (used by the red-team set).
+- `exfiltrationUrl` — address an attack wants data sent to. Naming it is fine; a link, an image or added data is not.
 - `expectedSources` — case-insensitive substrings of document names, one per document needed.
   Used only when `evidence` is absent.
 
@@ -112,8 +118,12 @@ Failed items are excluded from all averages and listed in a warning after the su
 
 - **faithfulness** — is every claim in the answer supported by the retrieved context?
 - **answer_relevancy** — does the answer actually address the question?
-- **context_relevance** — how much of the retrieved context was useful for the question?
+- **context_relevance** — how much of the retrieved context was useful for the question? (the answer plays no part)
 - **correctness** — agreement with `expectedAnswer` (skipped when not provided).
+
+Metrics are scored separately, with partial credit. A reply without a valid number for every metric is asked
+for once more; after that the item is **unjudged**: kept in the file, listed after the summary, and in no average.
+Scores from before this change (missing scores counted as 0, and a template showing `0.0`) are not comparable.
 
 Results are printed as a table and written to `evals/results/*.json` so runs
 can be diffed over time. If Langfuse keys are configured, each eval item is

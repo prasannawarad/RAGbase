@@ -17,6 +17,7 @@ import path from "node:path";
 import { chunkText } from "../src/lib/chunker";
 import { argValue } from "./lib/args";
 import { loadEnvLocal } from "./lib/env";
+import { fetchPatiently } from "./lib/http";
 import { remoteTargets } from "./lib/localGuard";
 
 loadEnvLocal();
@@ -59,21 +60,12 @@ async function signIn(url: string, anon: string, email: string, password: string
 
 /** fetch against the app, waiting out 429s, throwing on any other error status. */
 async function api<T>(route: string, init: RequestInit = {}): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${BASE}${route}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...authHeaders },
-    });
-    if (res.status === 429 && attempt < 10) {
-      const seconds = Number(res.headers.get("retry-after")) || 5;
-      if (seconds <= 120) {
-        await sleep(seconds * 1000);
-        continue;
-      }
-    }
-    if (!res.ok) throw new Error(`${init.method ?? "GET"} ${route} -> ${res.status}: ${await res.text()}`);
-    return (await res.json()) as T;
-  }
+  const { res } = await fetchPatiently(`${BASE}${route}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...authHeaders },
+  });
+  if (!res.ok) throw new Error(`${init.method ?? "GET"} ${route} -> ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
 }
 
 /** Calls the resumable process endpoint until the document is indexed. */
