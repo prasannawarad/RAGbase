@@ -69,11 +69,11 @@ export default function ChunksView({
                 background: "var(--surface2)", borderRadius: 6,
                 borderLeft: `3px solid ${scoreTone(chunkScore(c, useHybridSearch)).color}`,
               }}>
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent2)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent2)", minWidth: 0, overflowWrap: "anywhere" }}>
                     {c.documentName} · Chunk #{c.chunkIndex}
                   </span>
-                  <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                     {useHybridSearch && (
                       <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }} title="Keyword (full-text) score">
                         kw {c.bm25Score?.toFixed(2) ?? "—"}
@@ -83,7 +83,7 @@ export default function ChunksView({
                   </span>
                 </div>
                 <ScoreBar score={chunkScore(c, useHybridSearch)} />
-                <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-bright)", lineHeight: 1.6, fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{c.content}</div>
+                <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-bright)", lineHeight: 1.6, fontFamily: "var(--font-mono), ui-monospace, monospace", overflowWrap: "anywhere" }}>{c.content}</div>
                 <div style={{ marginTop: 4, fontSize: 12, color: "var(--text)" }}>
                   {c.content.length} chars
                 </div>
@@ -102,9 +102,9 @@ export default function ChunksView({
             onToggle={(e) => toggle(doc.id, e.currentTarget.open)}
             style={{ marginBottom: 8 }}
           >
-            <summary style={{ cursor: "pointer", padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, fontWeight: 600, color: "var(--text-bright)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>{fileTypeIcon(doc.fileType)} {doc.name}</span>
-              <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{doc.status === "indexed" ? doc.chunks : doc.chunksDone} chunks</span>
+            <summary style={{ cursor: "pointer", padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, fontWeight: 600, color: "var(--text-bright)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{fileTypeIcon(doc.fileType)} {doc.name}</span>
+              <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", flexShrink: 0 }}>{doc.status === "indexed" ? doc.chunks : doc.chunksDone} chunks</span>
             </summary>
             {expanded[doc.id] && (
               <DocumentChunks doc={doc} jumpToId={jumpTarget?.docId === doc.id ? jumpTarget.chunkId : null} onJumped={clearJump} />

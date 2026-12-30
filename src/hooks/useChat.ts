@@ -37,8 +37,13 @@ export function useChat({
     if (!loading && visible) inputRef.current?.focus();
   }, [loading, visible]);
 
+  /** Bumped by Clear: a question still being answered must not write into the new conversation. */
+  const conversation = useRef(0);
+
   const submit = async () => {
     if (!input.trim() || loading) return;
+    const started = conversation.current;
+    const cleared = () => conversation.current !== started;
     const question = input.trim();
     const { topK, similarityThreshold, useHybridSearch, useRerank, useRewrite, useAgent } = settings;
     const searchMode = useHybridSearch ? "hybrid" : "vector";
@@ -92,7 +97,7 @@ export function useChat({
               steps.push(line);
               patchStream({ agentSteps: [...steps] });
             },
-            context: setSources,
+            context: (chunks) => void (cleared() || setSources(chunks)),
             delta: (streamText) => patchStream({ streamText }),
           }
         );
@@ -106,6 +111,7 @@ export function useChat({
           rerank: useRerank,
           rewrite: useRewrite,
         });
+        if (cleared()) return;
         if (retrieved.error) {
           console.warn("[chat] retrieval failed; continuing with empty context:", retrieved.error);
         }
@@ -119,6 +125,7 @@ export function useChat({
         ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(prompt, (streamText) => patchStream({ streamText })));
       }
 
+      if (cleared()) return;
       const { answer, metadata } = parseStreamedResponse(fullRaw);
       const confidence = metadata.confidence || "medium";
       const finalEntry: FinalMessage = {
@@ -151,6 +158,7 @@ export function useChat({
       ]);
     } catch (err: unknown) {
       console.error(err);
+      if (cleared()) return;
       setMessages((prev) =>
         prev.map((m) =>
           m.role === "assistant" && m.streaming
@@ -173,7 +181,7 @@ export function useChat({
       );
       onError(errorToMessage(err));
     } finally {
-      setLoading(false);
+      if (!cleared()) setLoading(false);
     }
   };
 
@@ -189,6 +197,8 @@ export function useChat({
   };
 
   const clearMessages = () => {
+    conversation.current++;
+    setLoading(false);
     setMessages([]);
     setDegraded(false);
   };
