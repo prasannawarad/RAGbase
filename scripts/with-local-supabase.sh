@@ -28,6 +28,8 @@ export SUPABASE_URL="$url"
 export NEXT_PUBLIC_SUPABASE_URL="$url"
 export NEXT_PUBLIC_SUPABASE_ANON_KEY="$anon"
 export SUPABASE_SERVICE_ROLE_KEY="$service"
+# docker-compose.yml builds from this name only, so no env file can supply a hosted key by accident.
+export LOCAL_SUPABASE_ANON_KEY="$anon"
 # Keep local runs out of a shared Upstash database (rate limits and caches).
 export UPSTASH_REDIS_REST_URL=""
 export UPSTASH_REDIS_REST_TOKEN=""
