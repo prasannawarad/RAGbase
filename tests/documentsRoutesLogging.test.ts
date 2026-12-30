@@ -59,15 +59,14 @@ afterEach(() => {
 
 const params = { params: Promise.resolve({ id }) };
 const request = (method = "GET", path = "") => new Request(`http://localhost/api/documents${path}`, { method });
-const emptyContext = { params: Promise.resolve({}) };
 
 type Case = [name: string, client: ReturnType<typeof supabase>, call: () => Promise<Response>, operation: string];
 const cases: Case[] = [
-  ["list", supabase(failing), () => list(request(), emptyContext), "list documents"],
+  ["list", supabase(failing), () => list(request()), "list documents"],
   [
     "list: account totals",
     supabase((_t, head) => (head ? failing() : { data: [], error: null })),
-    () => list(request(), emptyContext),
+    () => list(request()),
     "count ",
   ],
   [
@@ -75,10 +74,10 @@ const cases: Case[] = [
     supabase((table, head) =>
       head ? { count: 1, error: null } : table === "documents" ? { data: [row], error: null } : failing()
     ),
-    () => list(request(), emptyContext),
+    () => list(request()),
     "load document previews",
   ],
-  ["delete all", supabase(failing), () => deleteAll(request("DELETE"), emptyContext), "delete all documents"],
+  ["delete all", supabase(failing), () => deleteAll(request("DELETE")), "delete all documents"],
   ["read one", supabase(failing), () => getOne(request("GET", `/${id}`), params), "load document"],
   ["delete one", supabase(failing), () => deleteOne(request("DELETE", `/${id}`), params), "delete document"],
   ["chunks", supabase(failing), () => chunks(request("GET", `/${id}/chunks`), params), "load chunks"],
