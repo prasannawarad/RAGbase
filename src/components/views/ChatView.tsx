@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { S } from "@/components/styles";
-import { SearchModeBadge, ViewTitle } from "@/components/ui";
+import { DEGRADED_SEARCH, SearchModeBadge, ViewTitle, WarnNotice } from "@/components/ui";
 import ChatMessageItem from "@/components/views/ChatMessageItem";
 import SourcesDrawer from "@/components/views/SourcesDrawer";
 import type { ChatState } from "@/hooks/useChat";
@@ -20,7 +20,7 @@ export default function ChatView({
 }) {
   const {
     messages, clearMessages, input, setInput, loading, submit, suggest,
-    sources, sourcesOpen, setSourcesOpen, showSources, endRef, inputRef,
+    sources, degraded, sourcesOpen, setSourcesOpen, showSources, endRef, inputRef,
   } = chat;
   const sourcesBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -119,6 +119,7 @@ export default function ChatView({
             <div ref={endRef} />
           </div>
 
+          {degraded && <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>}
           <div style={{ display: "flex", gap: 8, padding: "12px 0", borderTop: "1px solid var(--border)" }}>
             <input
               ref={inputRef}

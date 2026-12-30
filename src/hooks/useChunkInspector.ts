@@ -14,6 +14,7 @@ export function useChunkInspector({
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<RetrievalResult[] | null>(null);
+  const [degraded, setDegraded] = useState(false); // the latest search used mock embeddings
   const [searching, setSearching] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   /** After navigating from chat Sources, scroll to this chunk. */
@@ -29,6 +30,7 @@ export function useChunkInspector({
         onError(r.error);
       }
       setResults(r.results);
+      setDegraded(r.degraded);
     } catch (err: unknown) {
       console.error("[chunk search] unexpected", err);
       onError(errorToMessage(err));
@@ -53,10 +55,11 @@ export function useChunkInspector({
   const reset = () => {
     setDocumentId(null);
     setResults(null);
+    setDegraded(false);
   };
 
   return {
-    documentId, setDocumentId, query, setQuery, results, reset,
+    documentId, setDocumentId, query, setQuery, results, degraded, reset,
     searching, search, expanded, toggle, jumpTarget, jumpTo, clearJump: () => setJumpTarget(null),
     forgetDocument,
   };

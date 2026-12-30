@@ -22,6 +22,7 @@ export function useChat({
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [sources, setSources] = useState<RetrievalResult[]>([]);
+  const [degraded, setDegraded] = useState(false); // the latest retrieval used mock embeddings
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [queryLog, setQueryLog] = useState<QueryLogEntry[]>([]);
   // Refs live here, not in ChatView: these effects must not re-run just because the view was re-opened.
@@ -76,6 +77,7 @@ export function useChat({
         // Agent mode: the server plans, retrieves, grades and (if needed) searches again,
         // then streams the answer. Retrieval settings other than topK / hybrid don't apply.
         const steps: string[] = (agentSteps = []);
+        setDegraded(false);
         startStream([]);
         const r = await consumeAgentResponse(
           {
@@ -106,6 +108,7 @@ export function useChat({
         if (retrieved.error) {
           console.warn("[chat] retrieval failed; continuing with empty context:", retrieved.error);
         }
+        setDegraded(retrieved.degraded);
         results = retrieved.results.filter(
           (r) => ((useHybridSearch ? r.vectorScore : r.score) ?? 0) >= similarityThreshold
         );
@@ -183,15 +186,20 @@ export function useChat({
     setSourcesOpen(true);
   };
 
-  const reset = () => {
+  const clearMessages = () => {
     setMessages([]);
+    setDegraded(false);
+  };
+
+  const reset = () => {
+    clearMessages();
     setSources([]);
     setQueryLog([]);
   };
 
   return {
-    messages, clearMessages: () => setMessages([]), input, setInput, loading, submit, suggest,
-    sources, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
+    messages, clearMessages, input, setInput, loading, submit, suggest,
+    sources, degraded, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
   };
 }
 

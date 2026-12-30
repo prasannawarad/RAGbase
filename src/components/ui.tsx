@@ -29,6 +29,17 @@ export function fileTypeIcon(type: string | undefined) {
   return "📄";
 }
 
+/** Small amber notice for results the user should not take at face value. */
+export function WarnNotice({ children }: { children: string }) {
+  return (
+    <div role="status">
+      <span className="chip chip-warn">⚠ {children}</span>
+    </div>
+  );
+}
+
+export const DEGRADED_SEARCH = "Search results are unreliable: embeddings are temporarily unavailable.";
+
 export function ViewTitle({ children }: { children: string }) {
   return (
     <h2 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-bright)] md:text-3xl" style={{ marginBottom: 3 }}>

@@ -1,6 +1,6 @@
 import MoreDocuments from "@/components/MoreDocuments";
 import { S } from "@/components/styles";
-import { chunkScore, fileTypeIcon, ScoreBar, scoreTone, SearchModeBadge, ViewTitle } from "@/components/ui";
+import { chunkScore, DEGRADED_SEARCH, fileTypeIcon, ScoreBar, scoreTone, SearchModeBadge, ViewTitle, WarnNotice } from "@/components/ui";
 import DocumentChunks from "@/components/views/DocumentChunks";
 import type { ChunkInspectorState } from "@/hooks/useChunkInspector";
 import type { DocumentsState } from "@/hooks/useDocuments";
@@ -14,7 +14,7 @@ export default function ChunksView({
   inspector: ChunkInspectorState;
   useHybridSearch: boolean;
 }) {
-  const { documentId, setDocumentId, query, setQuery, results, searching, search, expanded, toggle, jumpTarget, clearJump } = inspector;
+  const { documentId, setDocumentId, query, setQuery, results, degraded, searching, search, expanded, toggle, jumpTarget, clearJump } = inspector;
   const { documents } = docs;
   return (
     <div style={{ animation: "fadeUp 0.4s ease" }}>
@@ -58,6 +58,7 @@ export default function ChunksView({
 
         {results && (
           <div>
+            {degraded && <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>}
             <p style={{ fontSize: 12, color: "var(--text)", marginBottom: 10 }}>
               {results.length} chunks found
               {useHybridSearch && " · scores shown as vector% + bm25"}

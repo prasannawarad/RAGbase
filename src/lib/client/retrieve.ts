@@ -1,7 +1,12 @@
 import { errorToMessage, readJsonOnce } from "@/lib/client/http";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
-type FetchRetrieveResult = { results: RetrievalResult[]; error: string | null };
+type FetchRetrieveResult = {
+  results: RetrievalResult[];
+  error: string | null;
+  /** The query was embedded with the mock fallback, so the ranking is close to random. */
+  degraded: boolean;
+};
 
 export async function fetchRetrieve(params: {
   query: string;
@@ -24,21 +29,26 @@ export async function fetchRetrieve(params: {
         filterDocumentId: params.filterDocumentId ?? null,
       }),
     });
-    const { parsed: data, parseError } = await readJsonOnce<{ error?: string; results?: RetrievalResult[] }>(res);
+    const { parsed: data, parseError } = await readJsonOnce<{
+      error?: string;
+      results?: RetrievalResult[];
+      degraded?: boolean;
+      embeddingSource?: "gemini" | "mock-fallback";
+    }>(res);
     if (parseError || data === null) {
       const msg = res.ok ? "Invalid response from retrieve API" : `Retrieve failed (${res.status})`;
       console.error("[API /api/retrieve] invalid JSON", res.status, res.ok);
-      return { results: [], error: msg };
+      return { results: [], error: msg, degraded: false };
     }
     if (!res.ok) {
       const msg = data.error || `Retrieve failed (${res.status})`;
       console.error("[API /api/retrieve]", res.status, msg);
-      return { results: [], error: msg };
+      return { results: [], error: msg, degraded: false };
     }
-    return { results: data.results ?? [], error: null };
+    return { results: data.results ?? [], error: null, degraded: data.degraded === true };
   } catch (e) {
     const msg = errorToMessage(e);
     console.error("[API /api/retrieve] network:", e);
-    return { results: [], error: msg };
+    return { results: [], error: msg, degraded: false };
   }
 }
