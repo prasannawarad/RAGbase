@@ -31,19 +31,8 @@ import {
   type DatasetItem,
   type RetrievalScore,
 } from "../src/lib/evalMetrics";
+import { loadEnvLocal } from "./lib/env";
 
-// ---------- env (.env.local) ----------
-
-function loadEnvLocal() {
-  const p = path.join(process.cwd(), ".env.local");
-  if (!fs.existsSync(p)) return;
-  for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && !(m[1] in process.env)) {
-      process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-    }
-  }
-}
 loadEnvLocal();
 
 // ---------- args ----------
@@ -286,7 +275,9 @@ async function runAgent(
 
 // ---------- judge ----------
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+// Created on first use: the SDK throws without a key, and --retrieval-only needs none.
+let groqClient: Groq | null = null;
+const groq = () => (groqClient ??= new Groq({ apiKey: process.env.GROQ_API_KEY }));
 
 function suggestedRetryMs(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err);
@@ -300,7 +291,7 @@ async function judgeCompletion(judgePrompt: string): Promise<string> {
   // strict JSON mode, then plain mode, then Gemini, honoring retry hints.
   for (let attempt = 0; ; attempt++) {
     try {
-      const completion = await groq.chat.completions.create({
+      const completion = await groq().chat.completions.create({
         model: JUDGE_MODEL,
         messages: [{ role: "user", content: judgePrompt }],
         temperature: 0,

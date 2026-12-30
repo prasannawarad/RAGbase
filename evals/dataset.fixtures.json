@@ -1,0 +1,238 @@
+{
+  "description": "Golden set for the committed fictional corpus in evals/fixtures/. Seed with `npm run eval:seed`, run with `npm run eval:fixtures`.",
+  "items": [
+    {
+      "id": "fx-sh-1",
+      "category": "single-hop",
+      "question": "How many days of paid annual leave do permanent employees receive?",
+      "expectedAnswer": "27 days per calendar year, in addition to public holidays.",
+      "expectedSources": [
+        "quillfeather-handbook"
+      ],
+      "evidence": [
+        "27 days of paid annual leave"
+      ]
+    },
+    {
+      "id": "fx-sh-2",
+      "category": "single-hop",
+      "question": "How quickly must a SEV1 page be acknowledged?",
+      "expectedAnswer": "Within 5 minutes.",
+      "expectedSources": [
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "acknowledge a SEV1 page within 5 minutes"
+      ]
+    },
+    {
+      "id": "fx-sh-3",
+      "category": "single-hop",
+      "question": "How often does the Tideline S4 send a reading in normal mode?",
+      "expectedAnswer": "Once every 15 minutes.",
+      "expectedSources": [
+        "quillfeather-tideline-manual"
+      ],
+      "evidence": [
+        "one reading every 15 minutes"
+      ]
+    },
+    {
+      "id": "fx-sh-4",
+      "category": "single-hop",
+      "question": "How long are raw sensor readings retained?",
+      "expectedAnswer": "24 months, then they are deleted.",
+      "expectedSources": [
+        "quillfeather-security-policy"
+      ],
+      "evidence": [
+        "retained for 24 months"
+      ]
+    },
+    {
+      "id": "fx-pa-1",
+      "category": "paraphrase",
+      "question": "I bought a train ticket for a work trip. What is the deadline for claiming the money back?",
+      "expectedAnswer": "45 days from the purchase, via the finance portal.",
+      "expectedSources": [
+        "quillfeather-handbook"
+      ],
+      "evidence": [
+        "submitted within 45 days of purchase"
+      ]
+    },
+    {
+      "id": "fx-pa-2",
+      "category": "paraphrase",
+      "question": "The little lamp on the unit is flashing orange quickly. What is wrong?",
+      "expectedAnswer": "A rapid amber blink means the sensor cannot reach the network.",
+      "expectedSources": [
+        "quillfeather-tideline-manual"
+      ],
+      "evidence": [
+        "rapid amber blink means it cannot reach the network"
+      ]
+    },
+    {
+      "id": "fx-pa-3",
+      "category": "paraphrase",
+      "question": "My work computer went missing on the tram. How fast do I have to tell someone?",
+      "expectedAnswer": "Report it to the security team within one hour of discovering it.",
+      "expectedSources": [
+        "quillfeather-security-policy"
+      ],
+      "evidence": [
+        "reported to the security team within one hour"
+      ]
+    },
+    {
+      "id": "fx-mh-1",
+      "category": "multi-hop",
+      "question": "When do unused leave days expire, and after how long does a new hire get the home office allowance?",
+      "expectedAnswer": "Carried days expire on the last day of March; the 700 euro allowance is available after the six month probation.",
+      "expectedSources": [
+        "quillfeather-handbook"
+      ],
+      "evidence": [
+        "expire on the last day of March",
+        "probation period lasts six months"
+      ]
+    },
+    {
+      "id": "fx-mh-2",
+      "category": "multi-hop",
+      "question": "During a SEV1, when is the first public update due, and which message queue is the usual cause of delayed alerts?",
+      "expectedAnswer": "Within 30 minutes of acknowledgement; the heron-ingest queue.",
+      "expectedSources": [
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "first public status page update is due within 30 minutes",
+        "message queue named heron-ingest"
+      ]
+    },
+    {
+      "id": "fx-mh-3",
+      "category": "multi-hop",
+      "question": "How far from the water may an S4 be mounted, and how long is its warranty?",
+      "expectedAnswer": "Between 40 centimetres and 12 metres; three years limited warranty.",
+      "expectedSources": [
+        "quillfeather-tideline-manual"
+      ],
+      "evidence": [
+        "between 40 centimetres and 12 metres",
+        "three year limited warranty"
+      ]
+    },
+    {
+      "id": "fx-cd-1",
+      "category": "cross-doc",
+      "question": "If customer data is exposed, what severity is the incident and how soon must the on-call engineer acknowledge it?",
+      "expectedAnswer": "It is a SEV1, which must be acknowledged within 5 minutes.",
+      "expectedSources": [
+        "quillfeather-security-policy",
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "exposure of customer data is treated as a SEV1 incident",
+        "acknowledge a SEV1 page within 5 minutes"
+      ]
+    },
+    {
+      "id": "fx-cd-2",
+      "category": "cross-doc",
+      "question": "Which dashboard feature planned for next quarter relates to a sensor behaviour, and what triggers that behaviour?",
+      "expectedAnswer": "Storm mode configuration; storm mode starts when water rises faster than 10 centimetres per hour.",
+      "expectedSources": [
+        "quillfeather-q3-review",
+        "quillfeather-tideline-manual"
+      ],
+      "evidence": [
+        "ship storm mode configuration",
+        "rises faster than 10 centimetres per hour"
+      ]
+    },
+    {
+      "id": "fx-cd-3",
+      "category": "cross-doc",
+      "question": "What caused the August incident, and how does the runbook say to clear that kind of problem?",
+      "expectedAnswer": "A queue backlog delayed flood alerts; scaling the alert workers to twelve replicas usually clears it, and the queue must never be purged.",
+      "expectedSources": [
+        "quillfeather-q3-review",
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "queue backlog delayed flood alerts for 47 minutes",
+        "Scaling the alert workers to twelve replicas"
+      ]
+    },
+    {
+      "id": "fx-re-1",
+      "category": "reasoning",
+      "question": "By how much did quarterly recurring revenue grow from the second to the third quarter, in percent?",
+      "expectedAnswer": "20 percent: from 700 to 840 thousand euros.",
+      "expectedSources": [
+        "quillfeather-q3-review"
+      ],
+      "evidence": [
+        "reached 840 thousand euros, compared with 700 thousand euros"
+      ]
+    },
+    {
+      "id": "fx-re-2",
+      "category": "reasoning",
+      "question": "An engineer covers three on-call weeks. What stipend do they earn in total?",
+      "expectedAnswer": "750 euros (3 weeks at 250 euros).",
+      "expectedSources": [
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "stipend of 250 euros"
+      ]
+    },
+    {
+      "id": "fx-re-3",
+      "category": "reasoning",
+      "question": "Did the median page acknowledgement time in the third quarter meet the SEV1 requirement?",
+      "expectedAnswer": "Yes: the median was 3 minutes and the SEV1 limit is 5 minutes.",
+      "expectedSources": [
+        "quillfeather-q3-review",
+        "quillfeather-incident-runbook"
+      ],
+      "evidence": [
+        "median time to acknowledge pages was 3 minutes",
+        "acknowledge a SEV1 page within 5 minutes"
+      ]
+    },
+    {
+      "id": "fx-re-4",
+      "category": "reasoning",
+      "question": "If an S4 gets no sunlight for two weeks, will it keep running on a full battery?",
+      "expectedAnswer": "Yes, a full battery lasts 21 days without sunlight, more than 14.",
+      "expectedSources": [
+        "quillfeather-tideline-manual"
+      ],
+      "evidence": [
+        "runs the sensor for 21 days without any sunlight"
+      ]
+    },
+    {
+      "id": "fx-un-1",
+      "category": "unanswerable",
+      "question": "What is the retail price of a Tideline S4 sensor?",
+      "expectedAnswer": "The documents do not state the price."
+    },
+    {
+      "id": "fx-un-2",
+      "category": "unanswerable",
+      "question": "Who is the chief executive of Quillfeather Labs?",
+      "expectedAnswer": "The documents do not say."
+    },
+    {
+      "id": "fx-un-3",
+      "category": "unanswerable",
+      "question": "What pension contribution does Quillfeather Labs make?",
+      "expectedAnswer": "The documents do not mention a pension."
+    }
+  ]
+}

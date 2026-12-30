@@ -10,20 +10,9 @@
  *        npm run reembed -- --dry   # count only, no writes
  */
 
-import fs from "node:fs";
-import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import { loadEnvLocal } from "./lib/env";
 
-function loadEnvLocal() {
-  const p = path.join(process.cwd(), ".env.local");
-  if (!fs.existsSync(p)) return;
-  for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && !(m[1] in process.env)) {
-      process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-    }
-  }
-}
 loadEnvLocal();
 
 const DRY_RUN = process.argv.includes("--dry");
@@ -38,7 +27,7 @@ async function main() {
     console.error("Missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY in .env.local");
     process.exit(1);
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!DRY_RUN && !process.env.GEMINI_API_KEY) {
     console.error("Missing GEMINI_API_KEY in .env.local");
     process.exit(1);
   }
