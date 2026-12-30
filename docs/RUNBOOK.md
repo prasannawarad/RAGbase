@@ -167,7 +167,8 @@ select document_id, count(*) as staged, max(attempts) as max_attempts, max(claim
 
 ## 8. Troubleshooting builds
 
-- **`next build` fails while fetching a font** (`next/font`, "Failed to fetch ... from Google Fonts"):
+- **`next build` fails while fetching a font** (`An error occurred in next/font`, for example
+  `TypeError: Cannot read properties of null` in `src/app/layout.tsx`, or a failed Google Fonts fetch):
   the fonts are downloaded at build time, so a network blip fails the build. Run the build again. If it
   keeps failing, check that the build machine can reach `fonts.googleapis.com` and `fonts.gstatic.com`.
 - **Pages load without CSS in dev:** `npm run build` ran while `npm run dev` was up. Stop the dev server
