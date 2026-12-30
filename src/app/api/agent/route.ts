@@ -71,8 +71,9 @@ async function agent(req: Request) {
   let failedSearches = 0;
   let droppedCitations = 0;
 
-  // Set when the client disconnects: stop writing, and stop spending LLM quota. The graph runs on to its
-  // next step after a disconnect, so every call it makes checks this first; its nodes fail open on the throw.
+  // Set when the client disconnects: stop writing, and stop spending LLM quota. Provider calls in flight are
+  // cancelled. The graph runs on to its next step, so every call it makes checks this first; its nodes fail
+  // open on the throw.
   const abort = new AbortController();
 
   const deps: AgentDeps = {
@@ -85,12 +86,14 @@ async function agent(req: Request) {
       let stage = "embedding";
       try {
         const { embedding } = await embedQueryCached(query);
+        abort.signal.throwIfAborted();
         stage = "database";
         const docs = useHybrid
           ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
           : await vectorSearch(supabase, embedding, topK, filterDocumentId);
         return await vectorDocsToRetrievalResults(supabase, docs);
       } catch (e) {
+        if (abort.signal.aborted) throw e;
         failedSearches++;
         const code = (e as { cause?: { code?: string } } | null)?.cause?.code;
         // Embedding errors are provider errors, so only status and code are serialized.
@@ -105,8 +108,9 @@ async function agent(req: Request) {
       // 1024, not ~300: reasoning models (GROQ_MODEL=openai/gpt-oss-*) spend hidden reasoning
       // tokens first and return EMPTY content when the cap is hit (seen in UAT). Tokens are
       // billed as used, so the higher cap costs nothing on non-reasoning models.
-      const opts = { temperature: 0, maxOutputTokens: 1024 };
-      const gen = trace?.generation({ name, input: prompt, model: groqModel, modelParameters: opts });
+      const parameters = { temperature: 0, maxOutputTokens: 1024 };
+      const opts = { ...parameters, signal: abort.signal };
+      const gen = trace?.generation({ name, input: prompt, model: groqModel, modelParameters: parameters });
       try {
         const out = await generateGroq(prompt, opts);
         if (!out.trim()) throw new Error("empty completion");
@@ -182,8 +186,8 @@ async function agent(req: Request) {
 
         const sources = numberSources(context);
         const prompt = buildAnswerPrompt(question, sources, history);
-        const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
-        const answer = await streamAnswer(prompt, answerOpts, groqModel, sources.map((s) => s.n), abort.signal, {
+        const answerOpts = { temperature: 0.3, maxOutputTokens: 3000, signal: abort.signal };
+        const answer = await streamAnswer(prompt, answerOpts, groqModel, sources.map((s) => s.n), {
           delta: (t) => send({ type: "delta", text: t }),
           // Known as soon as a provider answers, so an abort mid-answer can still name it.
           provider: (m) => (provider = providerOf(m)),
@@ -232,12 +236,12 @@ async function agent(req: Request) {
  */
 async function streamAnswer(
   prompt: LlmPrompt,
-  opts: { temperature: number; maxOutputTokens: number },
+  opts: { temperature: number; maxOutputTokens: number; signal: AbortSignal },
   groqModel: string,
   allowedSources: number[],
-  signal: AbortSignal,
   on: { delta: (t: string) => void; provider: (model: string) => void }
 ): Promise<{ model: string; text: string; truncated?: boolean; droppedCitations: number }> {
+  const { signal } = opts;
   const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
     [groqModel, () => openGroqChatTextStream(prompt, opts)],
     [GEMINI_TEXT_MODEL, () => openGeminiChatTextStream(prompt, opts)],
@@ -291,6 +295,7 @@ async function streamAnswer(
         return { model, text, droppedCitations: filter.droppedCitations };
       }
     } catch (e) {
+      if (signal.aborted) return { model, text: "", droppedCitations: 0 };
       logger.warn("agent answer generateText failed", { model, err: e });
     }
   }

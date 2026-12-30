@@ -79,6 +79,8 @@ async function chat(req: Request) {
   const parsed = await parseBody(req, chatSchema);
   if (!parsed.ok) return parsed.response;
   const input = parsed.data;
+  /** Every provider call gets the client's signal, and every fallback step first checks that somebody still waits for it. */
+  const { signal } = req;
 
   try {
     if (input.mode === "summary") {
@@ -95,13 +97,15 @@ async function chat(req: Request) {
         modelParameters: { temperature: 0.4, max_tokens: 3000 },
       });
       try {
-        raw = await generateGroq(prompt, { temperature: 0.4, maxOutputTokens: 3000 });
+        raw = await generateGroq(prompt, { temperature: 0.4, maxOutputTokens: 3000, signal });
       } catch (groqErr) {
+        signal.throwIfAborted();
         logger.warn("summary: groq failed", { err: groqErr });
         try {
           model = GEMINI_MODEL;
-          raw = await generateGemini(prompt, { temperature: 0.4, maxOutputTokens: 3000 });
+          raw = await generateGemini(prompt, { temperature: 0.4, maxOutputTokens: 3000, signal });
         } catch (e) {
+          signal.throwIfAborted();
           void reportError("summary: all providers failed", e);
           addLogFields({ provider: "fallback", mode: "summary" });
           gen?.end({ output: null, level: "ERROR", statusMessage: "all providers failed" });
@@ -142,7 +146,7 @@ async function chat(req: Request) {
         gen?.end({ output: text, ...(outcome !== "completed" && { level: "WARNING", statusMessage: outcome }) });
         trace.update({ output: { text, streamed: true, model, outcome } });
         await flushTraces();
-      }, req.signal);
+      }, signal);
       return new Response(tapped, { headers: streamHeaders });
     };
 
@@ -163,27 +167,33 @@ async function chat(req: Request) {
       await flushTraces();
     };
 
+    const answerOptions = { temperature: 0.3, maxOutputTokens: 3000, signal };
+    signal.throwIfAborted();
     try {
-      const stream = await openGroqChatTextStream(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
+      const stream = await openGroqChatTextStream(prompt, answerOptions);
       return streamResponse(stream, GROQ_MODEL);
     } catch (groqStreamErr) {
+      signal.throwIfAborted();
       logger.warn("groq stream failed", { err: groqStreamErr });
       try {
-        const stream = await openGeminiChatTextStream(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
+        const stream = await openGeminiChatTextStream(prompt, answerOptions);
         return streamResponse(stream, GEMINI_MODEL);
       } catch (geminiStreamErr) {
+        signal.throwIfAborted();
         logger.warn("gemini stream failed", { err: geminiStreamErr });
         try {
-          const text = checked(await generateGroq(prompt, { temperature: 0.3, maxOutputTokens: 3000 }));
+          const text = checked(await generateGroq(prompt, answerOptions));
           await traceCompletion(text, GROQ_MODEL);
           return jsonTextFromCompletion(text);
         } catch (groqTextErr) {
+          signal.throwIfAborted();
           logger.warn("groq generateText failed", { err: groqTextErr });
           try {
-            const text = checked(await generateGemini(prompt, { temperature: 0.3, maxOutputTokens: 3000 }));
+            const text = checked(await generateGemini(prompt, answerOptions));
             await traceCompletion(text, GEMINI_MODEL);
             return jsonTextFromCompletion(text);
           } catch (geminiTextErr) {
+            signal.throwIfAborted();
             void reportError("chat: all providers failed", geminiTextErr);
             addLogFields({ provider: "fallback", mode: "text" });
             trace?.update({ output: { error: "all providers failed" } });
@@ -194,6 +204,11 @@ async function chat(req: Request) {
       }
     }
   } catch (e) {
+    if (signal.aborted) {
+      deferCompletion()({ outcome: "aborted", mode: input.mode === "summary" ? "summary" : "stream" });
+      await flushTraces();
+      return new Response(null, { status: 499 }); // nobody receives it
+    }
     void reportError("chat request failed", e);
     return apiError(500, "internal_error", "Chat request failed");
   }

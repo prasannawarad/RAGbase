@@ -1,3 +1,4 @@
+import { abortWhileOpening } from "./abort";
 import { logger, markProviderError } from "./logger";
 import type { LlmPrompt } from "./llmSecurity/prompt";
 
@@ -93,6 +94,9 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   return results;
 }
 
+/** `signal`: stop waiting when the client leaves. */
+type GenerateOptions = { temperature?: number; maxOutputTokens?: number; signal?: AbortSignal };
+
 const toContents = (prompt: LlmPrompt) => ({
   systemInstruction: { parts: [{ text: prompt.system }] },
   contents: [{ role: "user", parts: [{ text: prompt.user }] }],
@@ -103,7 +107,7 @@ const toContents = (prompt: LlmPrompt) => ({
  */
 export async function generateText(
   prompt: LlmPrompt,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  options?: GenerateOptions
 ): Promise<string> {
   const apiKey = getApiKey();
   const fail = (e: unknown): never => {
@@ -114,6 +118,7 @@ export async function generateText(
     `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
+      signal: options?.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...toContents(prompt),
@@ -211,13 +216,14 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
  */
 export async function openGeminiChatTextStream(
   prompt: LlmPrompt,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  options?: GenerateOptions
 ): Promise<ReadableStream<Uint8Array>> {
   const apiKey = getApiKey();
   const url = `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url, {
+  const res = await abortWhileOpening(options?.signal, (signal) => fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       ...toContents(prompt),
@@ -226,7 +232,7 @@ export async function openGeminiChatTextStream(
         maxOutputTokens: options?.maxOutputTokens ?? 3000,
       },
     }),
-  }).catch((e) => {
+  })).catch((e) => {
     throw fromProvider(GEMINI_TEXT_MODEL, e);
   });
 

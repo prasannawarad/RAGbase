@@ -16,6 +16,9 @@ vi.mock("@/lib/gemini", () => ({ GEMINI_TEXT_MODEL: "gemini-m", generateText: m.
 vi.mock("@/lib/embedCache", () => ({ embedQueryCached: m.embed }));
 vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.search }));
 vi.mock("@/lib/vectorDocsToRetrieval", () => ({ vectorDocsToRetrievalResults: async () => [] }));
+vi.mock("@/lib/llmSecurity/sources", () => ({
+  loadSources: async (_db: unknown, ids: string[]) => ids.map((_id, i) => ({ n: i + 1, documentName: "d", chunkIndex: 0, content: "text" })),
+}));
 
 import { POST as agent } from "@/app/api/agent/route";
 import { POST as chat } from "@/app/api/chat/route";
@@ -112,6 +115,52 @@ describe("agent completion line", () => {
     expect(warn).toMatchObject({ level: "warn", stage, ...(code && { code }) });
     expect(completion()).toMatchObject({ outcome: "completed", failedSearches: 1 });
     expect(lines.join()).not.toContain("PRIVATE");
+  });
+});
+
+describe("the client leaves", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const later = () => {
+    let fail = () => {};
+    const promise = new Promise<never>((_, reject) => (fail = () => reject(new Error("down"))));
+    return { promise, fail };
+  };
+  const send = (body: object, signal: AbortSignal) =>
+    chat(new Request("http://localhost/api/chat", { method: "POST", body: JSON.stringify(body), signal }));
+  const answer = { mode: "answer", question: "p", chunkIds: [ID] };
+
+  it.each([
+    ["the first stream", answer, () => [m.groqStream], [m.geminiStream, m.groq, m.gemini]],
+    ["the second stream", answer, () => (m.groqStream.mockRejectedValue(new Error("down")), [m.geminiStream]), [m.groq, m.gemini]],
+    ["the first full answer", answer, () => (m.groqStream.mockRejectedValue(new Error("down")), m.geminiStream.mockRejectedValue(new Error("down")), [m.groq]), [m.gemini]],
+    ["a summary", { mode: "summary", documentId: ID }, () => [m.groq], [m.gemini]],
+  ])("M2: during %s, no fallback provider is called and nothing is reported as an outage", async (_name, body, arrange, never) => {
+    const client = new AbortController();
+    const { promise, fail } = later();
+    arrange()[0]!.mockReturnValue(promise);
+    const res = send(body, client.signal);
+    await new Promise((r) => setTimeout(r, 20));
+    const before = records().length;
+    client.abort();
+    fail();
+    await res;
+    for (const provider of never as typeof m.groq[]) expect(provider).not.toHaveBeenCalled();
+    expect(completion()).toMatchObject({ outcome: "aborted", level: "warn" });
+    expect(records()).toHaveLength(before + 1);
+  });
+
+  it("M11: during the query embedding, the agent starts no database search", async () => {
+    const client = new AbortController();
+    let embedded = () => {};
+    m.embed.mockReturnValue(new Promise((r) => (embedded = () => r({ embedding: [1] }))));
+    await agent(new Request("http://localhost/api/agent", { method: "POST", body: JSON.stringify({ question: "q" }), signal: client.signal }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(m.embed).toHaveBeenCalled();
+    client.abort();
+    embedded();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(m.search).not.toHaveBeenCalled();
+    expect(records().filter((r) => r.msg === "agent search failed")).toEqual([]);
   });
 });
 

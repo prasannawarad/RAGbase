@@ -1,4 +1,5 @@
 import Groq from "groq-sdk";
+import { abortWhileOpening } from "./abort";
 import { markProviderError } from "./logger";
 import type { LlmPrompt } from "./llmSecurity/prompt";
 
@@ -29,6 +30,9 @@ const rethrow = (e: unknown): never => {
   throw fromProvider(e);
 };
 
+/** `signal`: stop waiting, and stop the SDK's own retries, when the client leaves. */
+type GenerateOptions = { temperature?: number; maxOutputTokens?: number; signal?: AbortSignal };
+
 const toMessages = (prompt: LlmPrompt) => [
   { role: "system" as const, content: prompt.system },
   { role: "user" as const, content: prompt.user },
@@ -39,7 +43,7 @@ const toMessages = (prompt: LlmPrompt) => [
  */
 export async function generateText(
   prompt: LlmPrompt,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  options?: GenerateOptions
 ): Promise<string> {
   const groq = getClient();
   const completion = await groq.chat.completions.create({
@@ -47,7 +51,7 @@ export async function generateText(
     messages: toMessages(prompt),
     temperature: options?.temperature ?? 0.3,
     max_completion_tokens: options?.maxOutputTokens ?? 3000,
-  }).catch(rethrow);
+  }, { signal: options?.signal }).catch(rethrow);
   return completion.choices[0]?.message?.content ?? "";
 }
 
@@ -56,16 +60,18 @@ export async function generateText(
  */
 export async function openGroqChatTextStream(
   prompt: LlmPrompt,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  options?: GenerateOptions
 ): Promise<ReadableStream<Uint8Array>> {
   const groq = getClient();
-  const stream = await groq.chat.completions.create({
-    model: MODEL,
-    messages: toMessages(prompt),
-    temperature: options?.temperature ?? 0.3,
-    max_completion_tokens: options?.maxOutputTokens ?? 3000,
-    stream: true,
-  }).catch(rethrow);
+  const stream = await abortWhileOpening(options?.signal, (signal) =>
+    groq.chat.completions.create({
+      model: MODEL,
+      messages: toMessages(prompt),
+      temperature: options?.temperature ?? 0.3,
+      max_completion_tokens: options?.maxOutputTokens ?? 3000,
+      stream: true,
+    }, { signal })
+  ).catch(rethrow);
 
   const encoder = new TextEncoder();
   let cancelled = false;
