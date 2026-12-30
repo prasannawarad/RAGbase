@@ -31,35 +31,19 @@ import {
   type DatasetItem,
   type RetrievalScore,
 } from "../src/lib/evalMetrics";
+import { argValue } from "./lib/args";
+import { loadEnvLocal } from "./lib/env";
 
-// ---------- env (.env.local) ----------
-
-function loadEnvLocal() {
-  const p = path.join(process.cwd(), ".env.local");
-  if (!fs.existsSync(p)) return;
-  for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && !(m[1] in process.env)) {
-      process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-    }
-  }
-}
 loadEnvLocal();
 
 // ---------- args ----------
 
-function arg(name: string, fallback: string): string {
-  const i = process.argv.indexOf(`--${name}`);
-  const value = i !== -1 ? process.argv[i + 1] : undefined;
-  if (i !== -1 && (!value || value.startsWith("--"))) throw new Error(`--${name} needs a value`);
-  return value ?? fallback;
-}
 
 function flag(name: string): boolean {
   return process.argv.includes(`--${name}`);
 }
 
-const BASE = arg("base", "http://localhost:3000");
+const BASE = argValue("base", "http://localhost:3000");
 const RETRIEVAL_ONLY = flag("retrieval-only");
 
 // The API requires a signed-in user. The harness signs in as a dedicated eval account
@@ -93,16 +77,16 @@ async function signIn(): Promise<void> {
   }
   authHeaders = { Authorization: `Bearer ${body.access_token}` };
 }
-const DATASET = arg("dataset", "evals/dataset.json");
-const TOP_K = Number(arg("topk", "5"));
+const DATASET = argValue("dataset", "evals/dataset.json");
+const TOP_K = Number(argValue("topk", "5"));
 const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL?.trim() || "llama-3.3-70b-versatile";
 
 /** `+agent` routes the item through POST /api/agent (corrective-RAG graph) instead of retrieve → chat. */
 type EvalConfig = { label: string; useHybrid: boolean; rerank: boolean; rewrite: boolean; agent: boolean };
 
 function parseConfigs(): EvalConfig[] {
-  const mode = arg("mode", "");
-  const configsArg = arg("configs", "");
+  const mode = argValue("mode", "");
+  const configsArg = argValue("configs", "");
   const labels = configsArg
     ? configsArg.split(",").map((s) => s.trim()).filter(Boolean)
     : mode === "both"
@@ -286,7 +270,9 @@ async function runAgent(
 
 // ---------- judge ----------
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+// Created on first use: the SDK throws without a key, and --retrieval-only needs none.
+let groqClient: Groq | null = null;
+const groq = () => (groqClient ??= new Groq({ apiKey: process.env.GROQ_API_KEY }));
 
 function suggestedRetryMs(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err);
@@ -300,7 +286,7 @@ async function judgeCompletion(judgePrompt: string): Promise<string> {
   // strict JSON mode, then plain mode, then Gemini, honoring retry hints.
   for (let attempt = 0; ; attempt++) {
     try {
-      const completion = await groq.chat.completions.create({
+      const completion = await groq().chat.completions.create({
         model: JUDGE_MODEL,
         messages: [{ role: "user", content: judgePrompt }],
         temperature: 0,
@@ -553,8 +539,8 @@ async function main() {
     datasetPath = example;
   }
   let items = validateDataset(JSON.parse(fs.readFileSync(datasetPath, "utf8")));
-  const onlyCategories = arg("category", "").split(",").map((s) => s.trim()).filter(Boolean);
-  const onlyIds = arg("items", "").split(",").map((s) => s.trim()).filter(Boolean);
+  const onlyCategories = argValue("category", "").split(",").map((s) => s.trim()).filter(Boolean);
+  const onlyIds = argValue("items", "").split(",").map((s) => s.trim()).filter(Boolean);
   if (onlyCategories.length) items = items.filter((it) => onlyCategories.includes(it.category ?? ""));
   if (onlyIds.length) {
     const unknown = onlyIds.filter((id) => !items.some((it) => it.id === id));

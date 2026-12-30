@@ -1,63 +1,126 @@
--- Checks for migration 007 (background ingestion). Run on a scratch DB prepared with
--- local_stubs.sql + migrations 001-007. Comments state the expected result of each step.
-\set ON_ERROR_STOP off
+-- Checks for migration 007 (background ingestion). Run with `npm run db:test`.
+-- Every check is an assertion; the whole script is one transaction that is rolled back.
+-- Not covered here: two CONCURRENT claimers (needs two sessions); SKIP LOCKED handles that.
+\set ON_ERROR_STOP on
+\set QUIET on
 \pset pager off
+begin;
 insert into auth.users (id, email) values
- ('aaaaaaaa-1111-0000-0000-000000000001','ing-alice@x.io'),
- ('bbbbbbbb-1111-0000-0000-000000000002','ing-bob@x.io') on conflict do nothing;
+ ('aaaaaaaa-1111-4000-8000-00000000a11c','ing-alice@test.invalid'),
+ ('bbbbbbbb-1111-4000-8000-0000000000b0','ing-bob@test.invalid');
 
 -- Alice queues a 10-chunk document
-set role authenticated; set request.jwt.claim.sub = 'aaaaaaaa-1111-0000-0000-000000000001';
+set local role authenticated;
+set local request.jwt.claim.sub = 'aaaaaaaa-1111-4000-8000-00000000a11c';
 insert into documents (id, user_id, name, chunk_count, status, content_hash)
- values ('d4000000-0000-0000-0000-00000000000a', auth.uid(), 'big.txt', 10, 'queued', 'hash-1');
+ values ('d4000000-0000-4000-8000-00000000000a', auth.uid(), 'big.txt', 10, 'queued', 'hash-1');
 insert into ingest_chunks (document_id, user_id, chunk_index, content)
- select 'd4000000-0000-0000-0000-00000000000a', auth.uid(), g, 'chunk ' || g from generate_series(0, 9) g;
+ select 'd4000000-0000-4000-8000-00000000000a', auth.uid(), g, 'chunk ' || g from generate_series(0, 9) g;
 
-\echo '--- T1: first claim of 4 returns chunk_index 0..3 with attempts=1'
-select chunk_index, attempts, claimed_at is not null as claimed from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 4);
+-- Force the nested-loop plan under which 007's original claim query re-ran its LIMIT subquery and
+-- claimed every row (fixed in 009). The planner picks it on its own for some table statistics.
+set local enable_hashjoin = off;
+set local enable_mergejoin = off;
+set local enable_hashagg = off;
+set local enable_sort = off;
+set local enable_material = off;
 
-\echo '--- T2: second claim returns the NEXT rows 4..7 (claimed rows are skipped)'
-select chunk_index from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 4);
+do $$
+declare doc constant uuid := 'd4000000-0000-4000-8000-00000000000a';
+begin
+  assert (select array_agg(chunk_index order by chunk_index) from claim_ingest_batch(doc, 4) where attempts = 1)
+         = array[0,1,2,3], 'T1: first claim must return chunks 0-3 with attempts=1';
+  assert (select array_agg(chunk_index order by chunk_index) from claim_ingest_batch(doc, 4)) = array[4,5,6,7],
+         'T2: second claim must skip leased rows';
+  assert (select array_agg(chunk_index order by chunk_index) from claim_ingest_batch(doc, 4)) = array[8,9],
+         'T3: third claim must return the remainder';
+  assert (select count(*) from claim_ingest_batch(doc, 4)) = 0, 'T4: claimed rows were handed out twice';
 
-\echo '--- T3: third claim returns only the 2 remaining rows 8,9'
-select chunk_index from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 4);
+  -- a crashed worker: its lease expires
+  update ingest_chunks set claimed_at = now() - interval '5 minutes' where document_id = doc and chunk_index < 4;
+  assert (select array_agg(chunk_index order by chunk_index) from claim_ingest_batch(doc, 10) where attempts = 2)
+         = array[0,1,2,3], 'T5: expired leases must be claimable again with attempts=2';
+end $$;
 
-\echo '--- T4: fourth claim returns nothing while all leases are live (expect 0 rows)'
-select count(*) from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 4);
+do $$ begin
+  begin
+    insert into documents (user_id, name, chunk_count, status, content_hash)
+      values (auth.uid(), 'dup.txt', 1, 'queued', 'hash-1');
+  exception when unique_violation then return;
+  end;
+  raise exception 'T6: duplicate content hash accepted for the same user';
+end $$;
 
-\echo '--- T5: expire the lease on rows 0-3 (simulated crashed worker); they are claimable again with attempts=2'
-update ingest_chunks set claimed_at = now() - interval '5 minutes' where chunk_index < 4;
-select chunk_index, attempts from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 10) order by chunk_index;
-
-\echo '--- T6: duplicate content hash for the same user is rejected (expect unique violation)'
-insert into documents (user_id, name, chunk_count, status, content_hash)
- values (auth.uid(), 'dup.txt', 1, 'queued', 'hash-1');
-
-\echo '--- T7: idempotent chunk write: same (document, chunk_index) twice = 1 row via upsert'
 insert into chunks (user_id, document_id, chunk_index, content, embedding)
- values (auth.uid(), 'd4000000-0000-0000-0000-00000000000a', 0, 'c0', (select array_agg(0.1)::vector(768) from generate_series(1,768)))
+ values (auth.uid(), 'd4000000-0000-4000-8000-00000000000a', 0, 'c0', (select array_agg(0.1)::vector(768) from generate_series(1,768)))
  on conflict (document_id, chunk_index) do nothing;
 insert into chunks (user_id, document_id, chunk_index, content, embedding)
- values (auth.uid(), 'd4000000-0000-0000-0000-00000000000a', 0, 'c0-again', (select array_agg(0.1)::vector(768) from generate_series(1,768)))
+ values (auth.uid(), 'd4000000-0000-4000-8000-00000000000a', 0, 'c0-again', (select array_agg(0.1)::vector(768) from generate_series(1,768)))
  on conflict (document_id, chunk_index) do nothing;
-select count(*) as rows_for_chunk_0, max(content) from chunks where document_id='d4000000-0000-0000-0000-00000000000a' and chunk_index=0;
-reset role;
+do $$ begin
+  assert (select array_agg(content) from chunks where document_id = 'd4000000-0000-4000-8000-00000000000a') = array['c0'],
+         'T7: re-writing a chunk must not duplicate it';
+end $$;
 
-\echo '--- T8: Bob cannot see, claim, or plant staging rows in Alice''s document'
-set role authenticated; set request.jwt.claim.sub = 'bbbbbbbb-1111-0000-0000-000000000002';
-select count(*) as bob_sees_staging from ingest_chunks;
-select count(*) as bob_claims from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 10);
-insert into ingest_chunks (document_id, user_id, chunk_index, content) values ('d4000000-0000-0000-0000-00000000000a', auth.uid(), 99, 'planted');
-reset role;
+-- Bob cannot see, claim, change, delete or plant staging rows in Alice's document.
+-- Free every lease first: while rows are leased, even a claim that ignored RLS would return nothing.
+update ingest_chunks set claimed_at = null where document_id = 'd4000000-0000-4000-8000-00000000000a';
+set local request.jwt.claim.sub = 'bbbbbbbb-1111-4000-8000-0000000000b0';
+do $$ begin
+  assert (select count(*) from ingest_chunks) = 0, 'T8: Bob sees Alice''s staging rows';
+  assert (select count(*) from claim_ingest_batch('d4000000-0000-4000-8000-00000000000a', 10)) = 0, 'T8: Bob claimed Alice''s rows';
+  begin
+    insert into ingest_chunks (document_id, user_id, chunk_index, content)
+      values ('d4000000-0000-4000-8000-00000000000a', auth.uid(), 99, 'planted');
+  exception when insufficient_privilege then return;
+  end;
+  raise exception 'T8: Bob planted a staging row in Alice''s document';
+end $$;
 
-\echo '--- T9: anon has no access to the staging table or claim function (expect 2 x permission denied)'
-set role anon;
-select count(*) from ingest_chunks;
-select count(*) from claim_ingest_batch('d4000000-0000-0000-0000-00000000000a', 1);
-reset role;
+-- Unqualified UPDATE / DELETE need no SELECT access, so only the UPDATE / DELETE policies stand in the
+-- way. Each is undone by the inner block's exception, whatever it managed to touch.
+do $$
+declare updated int; deleted int;
+begin
+  begin
+    update ingest_chunks set attempts = 99;
+    get diagnostics updated = row_count;
+    delete from ingest_chunks;
+    get diagnostics deleted = row_count;
+    raise exception using errcode = 'P9999';
+  exception when sqlstate 'P9999' then null;
+  end;
+  assert updated = 0, 'T8: Bob updated Alice''s staging rows';
+  assert deleted = 0, 'T8: Bob deleted Alice''s staging rows';
+end $$;
 
-\echo '--- T10: deleting the document cascades to its staging rows (expect 0)'
-set role authenticated; set request.jwt.claim.sub = 'aaaaaaaa-1111-0000-0000-000000000001';
-delete from documents where id = 'd4000000-0000-0000-0000-00000000000a';
-select count(*) as staging_left from ingest_chunks where document_id = 'd4000000-0000-0000-0000-00000000000a';
+-- ...nor create a row in his own document that belongs to Alice
+insert into documents (id, user_id, name, chunk_count) values ('d5000000-0000-4000-8000-0000000000b0', auth.uid(), 'bob.txt', 1);
+do $$ begin
+  begin
+    insert into ingest_chunks (document_id, user_id, chunk_index, content)
+      values ('d5000000-0000-4000-8000-0000000000b0', 'aaaaaaaa-1111-4000-8000-00000000a11c', 0, 'gift');
+  exception when insufficient_privilege then return;
+  end;
+  raise exception 'T8: Bob created a staging row owned by Alice';
+end $$;
+
+set local role anon;
+do $$ begin
+  begin perform count(*) from ingest_chunks; raise exception 'T9: anon can read ingest_chunks';
+  exception when insufficient_privilege then null; end;
+  begin perform count(*) from claim_ingest_batch('d4000000-0000-4000-8000-00000000000a', 1); raise exception 'T9: anon can claim';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = 'aaaaaaaa-1111-4000-8000-00000000a11c';
+delete from documents where id = 'd4000000-0000-4000-8000-00000000000a';
 reset role;
+do $$ begin
+  assert (select count(*) from ingest_chunks where document_id = 'd4000000-0000-4000-8000-00000000000a') = 0,
+         'T10: deleting a document must cascade to its staging rows';
+end $$;
+
+rollback;
+\echo 'ingest_claim: all checks passed'

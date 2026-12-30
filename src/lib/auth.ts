@@ -3,6 +3,9 @@ import "server-only";
 import type { NextResponse } from "next/server";
 import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { apiError } from "@/lib/api/http";
+import { logger } from "@/lib/logger";
+import { isRefusal } from "@/lib/security/authFailure";
+import { withAuthTimeout } from "@/lib/security/authTimeout";
 import { getSupabaseAnonKey, getSupabaseProjectUrl, isSupabaseAuthConfigured } from "@/lib/supabase/env";
 import { createRequestClient } from "@/lib/supabase/request";
 
@@ -20,6 +23,13 @@ function bearerToken(req: Request): string | null {
   return match ? match[1]!.trim() : null;
 }
 
+function authUnavailable(err: unknown): AuthResult {
+  logger.warn("auth: could not verify the session", { err });
+  const response = apiError(503, "unavailable", "Sign-in service is not responding. Please try again.");
+  response.headers.set("Retry-After", "5");
+  return { ok: false, response };
+}
+
 /**
  * Authenticate an API request. Call near the top of every data route:
  *
@@ -32,8 +42,9 @@ function bearerToken(req: Request): string | null {
  *   2. `Authorization: Bearer <access_token>` — CLI tools such as `npm run eval`.
  *
  * Uses auth.getUser(), which validates the JWT with the Supabase Auth server (unlike
- * getSession(), which only trusts the cookie). Returns 503 when Supabase is not configured,
- * 401 when there is no valid session.
+ * getSession(), which only trusts the cookie). Returns 401 when there is no valid session, 503
+ * `not_configured` when Supabase is not set up, and 503 `unavailable` when the auth server fails or
+ * takes longer than AUTH_TIMEOUT_MS.
  */
 export async function requireUser(req: Request): Promise<AuthResult> {
   if (!isSupabaseAuthConfigured()) {
@@ -48,7 +59,14 @@ export async function requireUser(req: Request): Promise<AuthResult> {
       })
     : await createRequestClient();
 
-  const { data, error } = token ? await supabase.auth.getUser(token) : await supabase.auth.getUser();
+  let result: Awaited<ReturnType<typeof supabase.auth.getUser>>;
+  try {
+    result = await withAuthTimeout(token ? supabase.auth.getUser(token) : supabase.auth.getUser());
+  } catch (e) {
+    return authUnavailable(e);
+  }
+  const { data, error } = result;
+  if (error && !isRefusal(error)) return authUnavailable(error);
   if (error || !data.user) {
     return { ok: false, response: apiError(401, "unauthorized", "Authentication required") };
   }
