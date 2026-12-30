@@ -3,6 +3,7 @@
 import ThemeToggle from "@/components/ThemeToggle";
 import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { signInWithEmail, signUpWithEmail } from "@/app/login/email";
 import { continueAsGuest } from "@/app/login/guest";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 
@@ -50,15 +51,10 @@ export default function LoginPage() {
     e.preventDefault();
     const supabase = getSupabaseBrowser();
     if (mode === "signin") {
-      void run(() => supabase.auth.signInWithPassword({ email, password }));
+      void run(() => signInWithEmail(supabase, { email, password }));
     } else {
       void run(
-        () =>
-          supabase.auth.signUp({
-            email,
-            password,
-            options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-          }),
+        () => signUpWithEmail(supabase, { email, password, redirectTo: `${window.location.origin}/auth/callback` }),
         () => setNotice("Check your inbox to confirm your email, then sign in.")
       );
     }
