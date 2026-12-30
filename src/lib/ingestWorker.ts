@@ -134,7 +134,17 @@ export async function processDocument(
   if (failure !== null) {
     if (!opts.retry) return result(doc, "failed", doc.chunks_done, { error: failure });
     await store.resetStaged(doc.id);
-    if (!(await store.restageMissing(doc))) {
+    // The user may remove the document while it is being rebuilt. That is "not found", not a document
+    // that cannot be repaired (its text reads as empty) or a database error (its rows are refused).
+    let rebuilt: boolean;
+    try {
+      rebuilt = await store.restageMissing(doc);
+    } catch (e) {
+      if (!(await store.getDocument(doc.id))) return null;
+      throw e;
+    }
+    if (!rebuilt) {
+      if (!(await store.getDocument(doc.id))) return null;
       await store.updateDocument(doc.id, { status: "failed", error: UNREPAIRABLE_ERROR });
       return result(doc, "failed", doc.chunks_done, { error: UNREPAIRABLE_ERROR });
     }
@@ -177,6 +187,7 @@ export async function processDocument(
       await store.deleteStaged(ids);
       await store.updateDocument(doc.id, { chunks_done: await store.countChunks(doc.id) }, { unlessIndexed: true });
     } catch (e) {
+      if (!(await store.getDocument(doc.id))) return null; // removed while this batch was in flight
       const message = e instanceof Error ? e.message : String(e);
       const done = await store.countChunks(doc.id);
       if (Math.max(...batch.map((b) => b.attempts)) >= maxAttempts) {
