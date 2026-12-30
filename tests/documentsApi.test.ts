@@ -24,7 +24,7 @@ vi.mock("@/lib/auth", async () => {
       then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) =>
         Promise.resolve({ data: null, error: null, ...state.respond(q) }).then(ok, bad),
     };
-    for (const m of ["order", "limit", "in", "or", "eq", "maybeSingle"]) {
+    for (const m of ["order", "limit", "in", "or", "eq", "gt", "maybeSingle"]) {
       builder[m] = (...args: unknown[]) => {
         (q.calls[m] ??= []).push(args);
         return builder;
@@ -42,6 +42,7 @@ vi.mock("@/lib/auth", async () => {
 
 import { GET as list } from "@/app/api/documents/route";
 import { GET as getOne } from "@/app/api/documents/[id]/route";
+import { GET as getChunks } from "@/app/api/documents/[id]/chunks/route";
 
 const uuid = (n: number) => `123e4567-e89b-42d3-a456-${String(n).padStart(12, "0")}`;
 const row = (n: number, over: Row = {}): Row => ({
@@ -180,5 +181,59 @@ describe("GET /api/documents/:id", () => {
     expect((await one("nope")).status).toBe(400);
     state.signedIn = false;
     expect((await one(uuid(1))).status).toBe(401);
+  });
+});
+
+describe("GET /api/documents/:id/chunks", () => {
+  const load = async (id = uuid(1)) => getChunks(new Request("http://localhost/x"), { params: Promise.resolve({ id }) });
+  /** Behaves like PostgREST with max-rows: never more than `cap` rows per response, whatever was asked for. */
+  const serveChunks = (total: number, cap: number) => {
+    const all = Array.from({ length: total }, (_, i) => ({
+      id: `c${i}`, content: `chunk ${i}`, document_id: uuid(1), chunk_index: i, word_count: 2, metadata: { docName: "d" },
+    }));
+    state.respond = (raw) => {
+      const after = ((raw as Query).calls.gt?.[0]?.[1] as number | undefined) ?? -1;
+      const rest = all.filter((c) => c.chunk_index > after);
+      return { data: rest.slice(0, cap), count: rest.length };
+    };
+  };
+
+  it.each([[3000, 1000], [2500, 1000], [250, 100], [1000, 1000], [1, 1000]])(
+    "returns all %i chunks, in order, when the database caps responses at %i rows",
+    async (total, cap) => {
+      serveChunks(total, cap);
+      const { chunks } = await (await load()).json();
+      expect(chunks.map((c: { metadata: { chunkIndex: number } }) => c.metadata.chunkIndex)).toEqual(
+        Array.from({ length: total }, (_, i) => i)
+      );
+      expect(queries()).toHaveLength(Math.ceil(total / cap)); // no extra round trip to find the end
+    }
+  );
+
+  it("keeps the response shape", async () => {
+    serveChunks(1, 1000);
+    expect(await (await load()).json()).toEqual({
+      chunks: [{
+        id: "c0", text: "chunk 0", embedding: [], tokens: ["chunk"],
+        metadata: { docName: "d", docId: uuid(1), chunkIndex: 0, wordCount: 2 },
+      }],
+    });
+  });
+
+  it("stops if chunks disappear while loading (document deleted)", async () => {
+    let calls = 0;
+    const first = { id: "c0", content: "x", document_id: uuid(1), chunk_index: 0, word_count: 1, metadata: {} };
+    state.respond = () => (calls++ ? { data: [], count: 0 } : { data: [first], count: 5 });
+    expect((await (await load()).json()).chunks).toHaveLength(1);
+    expect(calls).toBe(2);
+  });
+
+  it("returns an error, not a partial list, when a later page fails", async () => {
+    serveChunks(3000, 1000);
+    const ok = state.respond;
+    state.respond = (q) => ((q as Query).calls.gt ? { error: { message: "secret", code: "57014" } } : ok(q));
+    const res = await load();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to load chunks", code: "internal_error", chunks: [] });
   });
 });

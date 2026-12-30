@@ -1,8 +1,10 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { encodeDocumentCursor, LIMITS, type DocumentsQuery } from "@/lib/api/schemas";
 import { databaseError } from "@/lib/logger";
+import { tokenize } from "@/lib/tokenizer";
+import type { VectorDoc } from "@/lib/vectorStore";
 
-/** Read queries behind GET /api/documents and GET /api/documents/:id. RLS scopes every one to the caller. */
+/** Read queries behind GET /api/documents, /api/documents/:id and /api/documents/:id/chunks. RLS scopes every one to the caller. */
 
 const PREVIEW_CHARS = 250;
 const META_COLUMNS =
@@ -131,4 +133,51 @@ export async function getDocument(
     await supabase.from("documents").select(`${META_COLUMNS}, raw_text`).eq("id", id).maybeSingle()
   ) as (MetaRow & { raw_text: string | null }) | null;
   return row && { ...toMeta(row), text: row.raw_text ?? "" };
+}
+
+type ChunkRow = {
+  id: string;
+  content: string;
+  document_id: string;
+  chunk_index: number;
+  word_count: number | null;
+  metadata: Record<string, unknown> | null;
+};
+
+/**
+ * Every chunk of a document, in order. PostgREST silently cuts a response at its max-rows setting (1,000 on
+ * Supabase), so this reads on from the last chunk_index until it has as many rows as the first response
+ * counted. (document_id, chunk_index) is unique, so no chunk is skipped or repeated between requests.
+ */
+export async function listChunks(supabase: SupabaseClient, documentId: string): Promise<VectorDoc[]> {
+  const page = (after?: number) => {
+    const query = supabase
+      .from("chunks")
+      .select("id, content, document_id, chunk_index, word_count, metadata", after === undefined ? { count: "exact" } : {})
+      .eq("document_id", documentId)
+      .order("chunk_index", { ascending: true });
+    return after === undefined ? query : query.gt("chunk_index", after);
+  };
+
+  const first = await page();
+  const rows = unwrap("load chunks", first) as ChunkRow[];
+  const total = first.count ?? 0;
+  while (rows.length && rows.length < total) {
+    const next = unwrap("load chunks", await page(rows[rows.length - 1]!.chunk_index)) as ChunkRow[];
+    if (!next.length) break; // the document was deleted or replaced while loading
+    rows.push(...next);
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    text: row.content,
+    embedding: [],
+    metadata: {
+      docName: typeof row.metadata?.docName === "string" ? row.metadata.docName : undefined,
+      docId: row.document_id,
+      chunkIndex: row.chunk_index,
+      wordCount: row.word_count ?? undefined,
+    },
+    tokens: tokenize(row.content),
+  }));
 }
