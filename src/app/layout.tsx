@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Instrument_Sans, JetBrains_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import "./globals.css";
 import { THEME_KEY } from "@/lib/theme";
 
@@ -44,15 +45,19 @@ export const viewport: Viewport = {
 // Dark is the default (CSS :root). Runs before first paint so a saved light choice never flashes dark.
 const themeScript = `try{if(localStorage.getItem("${THEME_KEY}")==="light")document.documentElement.dataset.theme="light"}catch(e){}`;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Set by middleware.ts. Reading it makes every page render per request, which the CSP nonce requires:
+  // a prerendered page would carry inline scripts with no nonce, and the browser would block them all.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        {/* suppressHydrationWarning: browsers hide the nonce attribute from the DOM, so React sees "" */}
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body
         className={[

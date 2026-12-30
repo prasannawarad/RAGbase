@@ -3,6 +3,7 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
 import { getSupabaseAnonKey, getSupabaseProjectUrl } from "@/lib/supabase/env";
 
 /**
@@ -21,6 +22,7 @@ export async function createRequestClient(): Promise<SupabaseClient> {
   }
   const cookieStore = await cookies();
   return createServerClient(url, anon, {
+    cookieOptions: SESSION_COOKIE_OPTIONS,
     cookies: {
       getAll: () => cookieStore.getAll(),
       setAll: (list) => {
