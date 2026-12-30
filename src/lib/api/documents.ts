@@ -1,5 +1,6 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { encodeDocumentCursor, LIMITS, type DocumentsQuery } from "@/lib/api/schemas";
+import { databaseError } from "@/lib/logger";
 
 /** Read queries behind GET /api/documents and GET /api/documents/:id. RLS scopes every one to the caller. */
 
@@ -50,8 +51,9 @@ function toMeta(row: MetaRow) {
   };
 }
 
-function unwrap<T>({ data, error }: { data: T; error: { message: string } | null }): T {
-  if (error) throw new Error(error.message);
+/** `databaseError` keeps Postgres' message (which can quote user data) out of the logs; only its code is logged. */
+function unwrap<T>(operation: string, { data, error }: { data: T; error: PostgrestError | null }): T {
+  if (error) throw databaseError(operation, error, error.message);
   return data;
 }
 
@@ -64,6 +66,7 @@ async function loadPreviews(supabase: SupabaseClient, rows: MetaRow[]): Promise<
   const firstChunks = async (table: "chunks" | "ingest_chunks", ids: string[]) =>
     ids.length
       ? (unwrap(
+          "load document previews",
           await supabase.from(table).select("document_id, chunk_index, content").in("document_id", ids).in("chunk_index", [0, 1])
         ) as { document_id: string; chunk_index: number; content: string }[])
       : [];
@@ -101,12 +104,12 @@ export async function listDocuments(
   const wantTotals = !cursor && !status;
   const count = async (table: "documents" | "chunks") => {
     const { count: n, error } = await supabase.from(table).select("id", { count: "exact", head: true });
-    if (error) throw new Error(error.message);
+    if (error) throw databaseError(`count ${table}`, error, error.message);
     return n ?? 0;
   };
 
   const [found, totalDocuments, totalChunks] = await Promise.all([
-    query.then((r) => unwrap(r) as MetaRow[]),
+    query.then((r) => unwrap("list documents", r) as MetaRow[]),
     wantTotals ? count("documents") : undefined,
     wantTotals ? count("chunks") : undefined,
   ]);
@@ -124,6 +127,7 @@ export async function getDocument(
   id: string
 ): Promise<(DocumentMeta & { text: string }) | null> {
   const row = unwrap(
+    "load document",
     await supabase.from("documents").select(`${META_COLUMNS}, raw_text`).eq("id", id).maybeSingle()
   ) as (MetaRow & { raw_text: string | null }) | null;
   return row && { ...toMeta(row), text: row.raw_text ?? "" };

@@ -7,7 +7,9 @@
  *   {"type":"context", "results": [...]}       the chunks the answer will cite, [Source N] order
  *   {"type":"delta", "text": "..."}            answer text, streamed
  *   {"type":"done", "model": "...", ...}       last line on success
- *   {"type":"error", "message": "..."}         stream-level failure after headers were sent
+ *   {"type":"error", "message": "..."}         last line instead of `done` on a failure after headers
+ *                                              were sent, including a provider failing mid-answer
+ *                                              (earlier deltas stand, but the answer is incomplete)
  */
 
 import type { AgentStep } from "@/lib/agent/graph";

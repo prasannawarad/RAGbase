@@ -1,3 +1,5 @@
+import { logger, markProviderError } from "./logger";
+
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 function getApiKey(): string {
@@ -21,6 +23,11 @@ function l2Normalize(values: number[]): number[] {
   return values.map((v) => v / norm);
 }
 
+/** Mark everything that can carry provider text; see markProviderError. */
+function fromProvider(model: string, error: unknown, status?: number, code?: string): Error {
+  return markProviderError(error, { provider: "gemini", model, status, code });
+}
+
 async function embedOne(text: string, apiKey: string, retries = 3): Promise<number[]> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(
@@ -36,7 +43,7 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
     );
 
     const data = (await res.json()) as {
-      error?: { message?: string };
+      error?: { message?: string; status?: string };
       embedding?: { values: number[] };
     };
 
@@ -44,13 +51,13 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
       // Free tier allows 100 embed requests/min; respect the suggested delay.
       const suggested = data.error?.message?.match(/retry in ([\d.]+)s/i);
       const delayMs = suggested ? Math.ceil(parseFloat(suggested[1]) * 1000) + 1000 : 45_000;
-      console.warn(`[gemini] embed rate-limited, retrying in ${Math.round(delayMs / 1000)}s`);
+      logger.warn("gemini embed rate-limited, retrying", { delayMs, attempt: attempt + 1 });
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
 
     if (!res.ok || data.error) {
-      throw new Error(data.error?.message || "Embedding API error");
+      throw fromProvider(EMBEDDING_MODEL, new Error(data.error?.message || "Embedding API error"), res.status, data.error?.status);
     }
     const values = data.embedding?.values;
     if (!values || values.length !== EMBEDDING_DIMS) {
@@ -74,7 +81,9 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
 
   for (let i = 0; i < texts.length; i += concurrency) {
     const batch = texts.slice(i, i + concurrency);
-    const vectors = await Promise.all(batch.map((text) => embedOne(text, apiKey)));
+    const vectors = await Promise.all(batch.map((text) => embedOne(text, apiKey))).catch((e) => {
+      throw fromProvider(EMBEDDING_MODEL, e); // network and body-parse failures
+    });
     vectors.forEach((v, j) => {
       results[i + j] = v;
     });
@@ -91,6 +100,9 @@ export async function generateText(
   options?: { temperature?: number; maxOutputTokens?: number }
 ): Promise<string> {
   const apiKey = getApiKey();
+  const fail = (e: unknown): never => {
+    throw fromProvider(GEMINI_TEXT_MODEL, e);
+  };
 
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -105,15 +117,15 @@ export async function generateText(
         },
       }),
     }
-  );
+  ).catch(fail);
 
-  const data = (await res.json()) as {
-    error?: { message?: string };
+  const data = (await res.json().catch(fail)) as {
+    error?: { message?: string; status?: string };
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
 
   if (!res.ok || data.error) {
-    throw new Error(data.error?.message || "GenerateContent API error");
+    throw fromProvider(GEMINI_TEXT_MODEL, new Error(data.error?.message || "GenerateContent API error"), res.status, data.error?.status);
   }
 
   return data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
@@ -177,8 +189,12 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
 
         controller.close();
       } catch (e) {
-        controller.error(e instanceof Error ? e : new Error(String(e)));
+        controller.error(fromProvider(GEMINI_TEXT_MODEL, e));
       }
+    },
+    // Client went away: stop pulling from Gemini instead of generating into the void.
+    cancel(reason) {
+      return reader.cancel(reason);
     },
   });
 }
@@ -204,17 +220,21 @@ export async function openGeminiChatTextStream(
         maxOutputTokens: options?.maxOutputTokens ?? 3000,
       },
     }),
+  }).catch((e) => {
+    throw fromProvider(GEMINI_TEXT_MODEL, e);
   });
 
   if (!res.ok) {
     let msg = `Gemini stream HTTP ${res.status}`;
+    let code: string | undefined;
     try {
-      const err = (await res.json()) as { error?: { message?: string } };
+      const err = (await res.json()) as { error?: { message?: string; status?: string } };
       msg = err.error?.message ?? msg;
+      code = err.error?.status;
     } catch {
       /* ignore */
     }
-    throw new Error(msg);
+    throw fromProvider(GEMINI_TEXT_MODEL, new Error(msg), res.status, code);
   }
 
   if (!res.body) {

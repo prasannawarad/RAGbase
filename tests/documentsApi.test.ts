@@ -7,7 +7,7 @@ type Row = Record<string, unknown>;
 const state = vi.hoisted(() => ({
   signedIn: true,
   queries: [] as unknown[],
-  respond: (_q: unknown): { data?: unknown; count?: number; error?: { message: string } } => ({}),
+  respond: (_q: unknown): { data?: unknown; count?: number; error?: { message: string; code?: string; details?: string; hint?: string } } => ({}),
 }));
 
 vi.mock("@/lib/auth", async () => {
@@ -144,11 +144,19 @@ describe("GET /api/documents", () => {
     expect(queries()).toHaveLength(0);
   });
 
-  it("hides database errors behind the error contract", async () => {
-    state.respond = () => ({ error: { message: "secret detail" } });
+  it("hides database errors from the response and logs their code, never their message", async () => {
+    state.respond = () => ({ error: { message: 'row contains (secret words)', code: "22P02", details: "secret", hint: "" } });
     const res = await get();
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Request failed", code: "internal_error" });
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(logged).toContain("22P02");
+    expect(logged).not.toContain("secret");
+  });
+
+  it("answers with a request id", async () => {
+    expect((await get()).headers.get("x-request-id")).toBeTruthy();
+    expect((await getOne(new Request("http://localhost/x"), { params: Promise.resolve({ id: uuid(1) }) })).headers.get("x-request-id")).toBeTruthy();
   });
 });
 

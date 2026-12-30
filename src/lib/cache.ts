@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getRedis, withTimeout } from "@/lib/redis";
+import { logger } from "@/lib/logger";
 
 /**
  * Thin JSON cache over Redis.
@@ -22,7 +23,7 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
   try {
     return (await withTimeout(redis.get<T>(key))) ?? null;
   } catch (e) {
-    console.warn("[cache] get failed:", e instanceof Error ? e.message : e);
+    logger.warn("cache get failed", { err: e });
     return null;
   }
 }
@@ -33,7 +34,7 @@ export async function cacheSet(key: string, value: unknown, ttlSeconds: number):
   try {
     await withTimeout(redis.set(key, value, { ex: ttlSeconds }));
   } catch (e) {
-    console.warn("[cache] set failed:", e instanceof Error ? e.message : e);
+    logger.warn("cache set failed", { err: e });
   }
 }
 
@@ -45,7 +46,8 @@ export async function getUserCacheVersion(userId: string): Promise<number> {
   if (!redis) return 0;
   try {
     return Number((await withTimeout(redis.get<number>(versionKey(userId)))) ?? 0);
-  } catch {
+  } catch (e) {
+    logger.warn("cache version read failed", { err: e });
     return 0;
   }
 }
@@ -57,6 +59,6 @@ export async function bumpUserCacheVersion(userId: string): Promise<void> {
   try {
     await withTimeout(redis.incr(versionKey(userId)));
   } catch (e) {
-    console.warn("[cache] version bump failed:", e instanceof Error ? e.message : e);
+    logger.warn("cache version bump failed", { err: e });
   }
 }

@@ -15,15 +15,18 @@ import { startTrace, flushTraces } from "@/lib/observability";
 import { rewriteQuery } from "@/lib/queryRewrite";
 import { rerankDocs, rerankCandidateCount } from "@/lib/rerank";
 import { guardRequest, guardUser } from "@/lib/apiGuard";
-import { apiError, parseBody } from "@/lib/api/http";
+import { apiError, parseBody, withRoute } from "@/lib/api/http";
+import { reportError } from "@/lib/errorReporting";
+import { addLogFields, logger, setLogUser } from "@/lib/logger";
 import { retrieveSchema } from "@/lib/api/schemas";
 
-export async function POST(req: Request) {
+async function retrieve(req: Request) {
   const blocked = await guardRequest(req, { name: "retrieve", limit: 30 });
   if (blocked) return blocked;
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   const { supabase, user } = auth;
+  setLogUser(user.id);
   const perUser = await guardUser(user.id, { name: "retrieve", limit: 30 });
   if (perUser) return perUser;
 
@@ -48,7 +51,14 @@ export async function POST(req: Request) {
   });
   if (!fresh) {
     const hit = await cacheGet<CachedRetrieval>(cacheKey);
-    if (hit) return NextResponse.json(hit, { headers: { "X-Cache": "HIT" } });
+    if (hit) {
+      addLogFields({ cache: "HIT", degraded: false });
+      // Degraded results are never cached, so anything from the cache used real embeddings.
+      return NextResponse.json(
+        { ...hit, degraded: false, embeddingSource: "gemini" },
+        { headers: { "X-Cache": "HIT" } }
+      );
+    }
   }
 
   const trace = startTrace("retrieve", {
@@ -76,10 +86,18 @@ export async function POST(req: Request) {
       const r = await embedQueryCached(searchQuery);
       queryEmbedding = r.embedding;
       embeddingCached = r.cached;
-    } catch {
+    } catch (e) {
       [queryEmbedding] = mockEmbeddingsForTexts([searchQuery]);
       embeddingSource = "mock-fallback";
+      logger.warn("embedding fallback: searching with a MOCK query vector, results are unreliable", {
+        degraded: true,
+        embeddingSource,
+        err: e,
+      });
     }
+    const degraded = embeddingSource === "mock-fallback";
+    const source = degraded ? "mock-fallback" : "gemini";
+    addLogFields({ degraded, embeddingSource: source, hybrid: useHybrid });
     embedSpan?.end({ output: { embeddingSource, embeddingCached, dims: queryEmbedding?.length ?? 0 } });
 
     if (!queryEmbedding?.length) {
@@ -134,11 +152,17 @@ export async function POST(req: Request) {
     if (embeddingSource !== "mock-fallback") {
       await cacheSet(cacheKey, payload, RETRIEVAL_TTL_SECONDS);
     }
-    return NextResponse.json(payload, { headers: { "X-Cache": fresh ? "BYPASS" : "MISS" } });
+    addLogFields({ cache: fresh ? "BYPASS" : "MISS", resultCount: results.length });
+    return NextResponse.json(
+      { ...payload, degraded, embeddingSource: source },
+      { headers: { "X-Cache": fresh ? "BYPASS" : "MISS" } }
+    );
   } catch (e) {
-    console.error("[api/retrieve]", e);
+    void reportError("retrieval failed", e);
     trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
     await flushTraces();
     return apiError(500, "internal_error", "Retrieval failed");
   }
 }
+
+export const POST = withRoute("/api/retrieve", retrieve);
