@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { continueAsGuest } from "@/app/login/guest";
 import { browserAuthFetch } from "@/lib/security/authFailure";
 import { fakeSession, startFakeSupabase } from "./helpers/fakeSupabase";
@@ -79,5 +79,44 @@ describe("continueAsGuest", () => {
     expect((await continueAsGuest(supabase)).error).toBeNull();
     expect(signups()).toBe(before + 1);
     expect(store.has(KEY)).toBe(true);
+  });
+
+  describe("creating the guest is slow", () => {
+    afterEach(() => {
+      fake.signupDelay.ms = 0;
+    });
+
+    it("says so, then finishes with the one account it asked for", async () => {
+      fake.signupDelay.ms = 200;
+      const before = signups();
+      const { supabase, store } = browserClient();
+      const onSlow = vi.fn();
+      const done = continueAsGuest(supabase, onSlow, 50);
+      await vi.waitFor(() => expect(onSlow).toHaveBeenCalledOnce());
+      expect(await done).toEqual({ error: null });
+      expect(store.has(KEY)).toBe(true);
+      // Clicking again reuses the late account.
+      expect(await continueAsGuest(supabase)).toEqual({ error: null });
+      expect(signups()).toBe(before + 1);
+    });
+
+    it("does not say so when it is fast", async () => {
+      const onSlow = vi.fn();
+      await continueAsGuest(browserClient().supabase, onSlow, 100);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(onSlow).not.toHaveBeenCalled();
+    });
+
+    it("gives up at the limit with a clear message, and a late answer cannot sign anyone in", async () => {
+      fake.signupDelay.ms = 300;
+      const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+      const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => realTimeout(ms / 200)); // 30 s -> 150 ms
+      const { supabase, store } = browserClient();
+      expect((await continueAsGuest(supabase)).error?.message).toMatch(/could not create a guest workspace/i);
+      expect(spy).toHaveBeenCalledWith(30_000);
+      spy.mockRestore();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(store.has(KEY)).toBe(false);
+    });
   });
 });

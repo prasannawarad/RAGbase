@@ -45,13 +45,19 @@ export function trackRefresh() {
 }
 
 /**
+ * Limit for the browser's other auth calls (sign in, sign up, new guest). Generous, because giving up on a
+ * new guest that the server did create leaves an empty account behind.
+ */
+const SIGN_IN_TIMEOUT_MS = 30_000;
+
+/**
  * For the browser client, which writes its own cookies: report those failures as a 503, which it retries.
  * Session checks are aborted when they time out, because Chrome queues an identical GET behind one that is
  * still pending: without the abort, "try again" stays stuck after the server has recovered.
  */
 export async function browserAuthFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const isUserCheck = urlOf(input).endsWith("/auth/v1/user") && (init?.method ?? "GET") === "GET";
-  const signal = isUserCheck || isRefreshCall(input) ? AbortSignal.timeout(AUTH_TIMEOUT_MS) : init?.signal;
-  const res = await fetch(input, { ...init, signal });
+  const limit = isUserCheck || isRefreshCall(input) ? AUTH_TIMEOUT_MS : SIGN_IN_TIMEOUT_MS;
+  const res = await fetch(input, { ...init, signal: AbortSignal.timeout(limit) });
   return isRefreshCall(input) && !refreshWasAnswered(res) ? new Response(null, { status: 503 }) : res;
 }

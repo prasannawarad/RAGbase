@@ -80,7 +80,7 @@ _(hosted, not verified here; the SQL itself is tested from scratch locally and i
    | 005 | auth ownership columns + Row Level Security (**manual backfill**, below) |
    | 006 | HNSW and full-text indexes, search functions |
    | 007 | background ingestion (staging table, claim function) |
-   | 008 | removes TRUNCATE/REFERENCES/TRIGGER from the API roles |
+   | 008 | removes TRUNCATE/REFERENCES/TRIGGER (and MAINTAIN on Postgres 17+) from the API roles |
    | 009 | fixes the ingestion claim so it honours its batch size |
 
 3. **005 backfill** (only if the project already has rows from before auth): they are invisible until
@@ -114,8 +114,12 @@ select
   exists (select 1 from pg_policies where schemaname = 'public' and policyname = 'documents_owner_all') as "005",
   to_regclass('public.chunks_embedding_hnsw_idx') is not null as "006",
   to_regclass('public.ingest_chunks') is not null as "007",
-  coalesce(not has_table_privilege('authenticated', to_regclass('public.documents'), 'truncate')
-       and not has_table_privilege('authenticated', to_regclass('public.ingest_chunks'), 'truncate'), false) as "008",
+  -- true when neither API role holds any of these on any table; Postgres 16 and older reject the word maintain
+  (select bool_and(coalesce(not has_table_privilege(r, to_regclass('public.' || t), p), false))
+     from unnest(array['anon', 'authenticated']) r,
+          unnest(array['documents', 'chunks', 'ingest_chunks']) t,
+          (select 'truncate, references, trigger' || case
+             when current_setting('server_version_num')::int >= 170000 then ', maintain' else '' end) v(p)) as "008",
   exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace
            and proname = 'claim_ingest_batch' and prosrc ilike '%materialized%') as "009";
 ```
@@ -159,7 +163,7 @@ does not make it safe again.
 |---|---|---|
 | Answers come from Gemini or the fallback text | Groq daily token budget for the model is spent | set `GROQ_MODEL` to another model (budgets are per model) and restart, or wait for the reset |
 | Ingestion slows, then documents fail | Gemini embedding rate limit | wait, then press Retry on the document |
-| Search results look random | query embedding fell back to mock vectors (silent) | check `GEMINI_API_KEY` / quota; Langfuse `embed-query` shows `mock-fallback` |
+| Search results look random | query embedding fell back to mock vectors: `/api/retrieve` returns `degraded: true` and the server logs a warning | check `GEMINI_API_KEY` / quota; Langfuse `embed-query` shows `mock-fallback` |
 | 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the chat budget |
 
 If chunks were **stored** with mock vectors (`ALLOW_MOCK_EMBEDDINGS=true`), replace them once Gemini works.

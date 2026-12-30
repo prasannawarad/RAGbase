@@ -82,7 +82,7 @@ function sourceOrigin(req: Request): string | null {
  * not in the allowlist. Requests with no Origin AND no Referer (curl, server-to-server)
  * are allowed through here — the rate limiter is their backstop.
  */
-function checkOrigin(req: Request): NextResponse | null {
+export function checkOrigin(req: Request): NextResponse | null {
   const origin = sourceOrigin(req);
   if (!origin) return null; // non-browser client; let the rate limiter handle it
   if (isLocalDev(origin) || allowedOrigins().has(origin)) return null;
