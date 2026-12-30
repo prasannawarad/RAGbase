@@ -256,6 +256,51 @@ describe("never indexed with chunks missing", () => {
     expect(doc).toMatchObject({ status: "indexed", chunks_done: 5 });
   });
 
+  describe("the document is deleted while Retry is rebuilding it", () => {
+    /** A failed document with most of its rows missing, plus a switch that makes it vanish. */
+    function failedDocument() {
+      const fake = fakeStore({ status: "failed", error: INTERRUPTED_ERROR });
+      fake.staged.splice(2);
+      let gone = false;
+      const getDocument = fake.store.getDocument;
+      fake.store.getDocument = async (id) => (gone ? null : getDocument(id));
+      return { ...fake, remove: () => void ((gone = true), fake.staged.splice(0)) };
+    }
+    const retry = (store: IngestStore, embed: (t: string[]) => Promise<number[][]> = okEmbed) =>
+      processDocument(store, "doc1", { embed, retry: true });
+
+    it("while its text is being read back: not found, not 'part of its text was never saved'", async () => {
+      const { store, remove } = failedDocument();
+      store.restageMissing = async () => (remove(), false);
+      expect(await retry(store)).toBeNull();
+    });
+
+    it("while rows are being staged again: not found, not a server error", async () => {
+      const { store, remove } = failedDocument();
+      store.restageMissing = async () => {
+        remove();
+        throw new Error("violates foreign key constraint");
+      };
+      expect(await retry(store)).toBeNull();
+    });
+
+    it("while chunks are being embedded: not found, not 'will retry'", async () => {
+      const { store, remove } = failedDocument();
+      store.writeChunks = async () => {
+        throw new Error("new row violates row-level security policy");
+      };
+      expect(await retry(store, async (texts) => (remove(), okEmbed(texts)))).toBeNull();
+    });
+
+    it("still reports a real staging error for a document that exists", async () => {
+      const { store } = failedDocument();
+      store.restageMissing = async () => {
+        throw new Error("database down");
+      };
+      await expect(retry(store)).rejects.toThrow("database down");
+    });
+  });
+
   it("two workers at once: one finishes, the slower one cannot undo it", async () => {
     const { store, doc, staged } = fakeStore({ chunks: Array.from({ length: 20 }, (_, i) => `t${i}`) });
     const results = await Promise.all([1, 2].map(() => processDocument(store, "doc1", { embed: okEmbed, batchSize: 3 })));
