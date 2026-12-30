@@ -1,6 +1,7 @@
 /**
  * Redaction for content sent to Langfuse (prompts, questions, answers). Patterns, not a guarantee: names,
- * addresses and unusual formats pass. On by default; LANGFUSE_RAW_CONTENT=true turns it off.
+ * addresses, IBANs, other countries' national phone formats and unlabelled ten-digit numbers pass.
+ * On by default; LANGFUSE_RAW_CONTENT=true turns it off.
  *
  * Logs have their own, stricter rule (no content at all): src/lib/logger.ts.
  * Every quantifier is bounded, because this runs over whole prompts.
@@ -8,19 +9,69 @@
 
 type Rule = [RegExp, string | ((match: string, ...groups: string[]) => string)];
 
+// PDFs and models write other hyphens and spaces than ASCII ones ("555‑123‑4567" with U+2011).
+const HYPHENS = "\\u2010-\\u2015\\u2212-";
+const SPACES = " \\u00a0\\u2000-\\u200a\\u202f";
+const S = `[${SPACES}]`;
+const SEP = `[${SPACES}${HYPHENS}]`;
+const re = (source: string, flags = "g") => new RegExp(source, flags);
+
+// ---------------------------------------------------------------- secrets
+
+const B64 = "[A-Za-z0-9+/=]";
+const EOL = "(?:\\s|\\\\[nr])";
+const PEM = (edge: "BEGIN" | "END") => `-----${edge} [A-Z ]{0,40}PRIVATE KEY-----`;
+
+/**
+ * A private key can be cut into chunks that arrive separately and in any order, so its pieces are found on
+ * their own: whole, from BEGIN on, full lines from the middle, and the last line before END. Only key text goes.
+ */
+const PRIVATE_KEYS: Rule[] = [
+  [re(`${PEM("BEGIN")}(?:(?!-----BEGIN)[\\s\\S]){0,20000}?${PEM("END")}`), "[secret]"],
+  [
+    re(`${PEM("BEGIN")}(?:${EOL}|(?:Proc-Type|DEK-Info): ?[^\\n]{0,100}|${B64}{16,200}){0,20000}(?:${B64}{1,15}(?=\\s{0,9}(?:<|$)))?`),
+    "[secret]\n",
+  ],
+  [
+    re(`(?<!${B64})(?:${B64}{1,59}${EOL}{1,4})?(?:${B64}{60,76}${EOL}{1,4}){2,}${B64}{0,76}`),
+    // Lists of SHA-256 hashes have the same shape, but only hex digits.
+    (m) => (m.split(/\s|\\[nr]/).some((line) => line.length >= 60 && /[g-zG-Z+/]/.test(line)) ? "[secret]\n" : m),
+  ],
+  [re(`(?<!${B64})(?:${B64}{1,80}\\s{1,4}){0,2}${PEM("END")}`), "[secret]"],
+];
+
+const SECRET_NAME = /(?:(?:password|passwd|passphrase|pwd|secret)s?|(?:api|access|secret|private|service|role|anon|auth|encryption|signing|master)[_-]?key|(?:access|refresh|auth)[_-]?token)$/i;
+/** Names that are often harmless (`max_tokens: 3000`), so the value has to look like a secret too. */
+const MAYBE_SECRET_NAME = /(?:(?:^|[_-])[Tt]oken|_TOKEN|^TOKEN|[a-z0-9]Token|^[A-Z0-9_]+_KEY)$/;
+const NOT_A_SECRET =
+  /^(?:required|optional|mandatory|needed|string|text|null|undefined|none|true|false|missing|invalid|incorrect|expired|wrong|unset|empty|hidden|changed|reset|\[secret|process\.env.*|\$.*)$/i;
+
+function maskAssignment(whole: string, name: string, equals: string, value: string): string {
+  const [, open, inner, close] = value.match(/^(["']?)([\s\S]*?)(\\*["']?)$/)!;
+  const bare = inner!.replace(/[.)\]}>]+$/, "");
+  const secret = SECRET_NAME.test(name)
+    ? !NOT_A_SECRET.test(bare)
+    : MAYBE_SECRET_NAME.test(name) && bare.length >= 8 && /\d/.test(bare) && /[a-z]/i.test(bare);
+  return secret ? `${name}${equals}${open}[secret]${close}` : whole;
+}
+
 const SECRETS: Rule[] = [
-  [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]{0,8000}?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g, "[secret]"],
-  [/\beyJ[\w-]{5,4000}\.[\w-]{5,4000}(?:\.[\w-]{0,1000})?/g, "[secret]"],
-  [/\b(?:gsk_|sk-|sk_live_|sk_test_|rk_live_|pk-lf-|sb_secret_|AIza|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|hf_|npm_)[\w-]{8,300}/g, "[secret]"],
+  ...PRIVATE_KEYS,
+  [/(?<![\w-])eyJ[\w-]{5,4000}\.[\w-]{5,4000}(?:\.[\w-]{0,1000})?/g, "[secret]"],
+  [/\b(?:gsk_|sk-|sk_live_|sk_test_|rk_live_|pk-lf-|sb_secret_|sbp_|whsec_|AIza|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|hf_|npm_)[\w-]{8,300}/g, "[secret]"],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[secret]"],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9+/=._~-]{8,4000}/g, "$1 [secret]"],
+  [/(authorization["']?\s{0,3}[:=]\s{0,3}["']?(?:bearer|basic|token)\s+)[A-Za-z0-9+/=._~-]{8,4000}/gi, "$1[secret]"],
   [/(:\/\/)[^/\s:@"']{0,200}:[^/\s@"']{1,200}@/g, "$1[secret]@"],
+  // `name = value`, `"name": "value"`, and the same inside a JSON string (`\"name\":\"value\"`).
   [
-    /\b(password|passwd|passphrase|client[_-]?secret|secret(?:[_-]?key)?|api[_-]?key|(?:access|refresh|auth)[_-]?token|private[_-]?key)(["']?\s{0,5}[:=]\s{0,5}["']?)[^\s"',;]{4,500}/gi,
-    "$1$2[secret]",
+    /(?<![\w-])([\w-]{1,200})(\\{0,4}["']?\s{0,5}[:=]\s{0,5}\\{0,4})("[^"\n]{4,500}"|'[^'\n]{4,500}'|["']?(?:[^\s"',;\\]|\\(?!["'\\])){4,500})/g,
+    maskAssignment,
   ],
-  [/[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}.-]{1,253}\.\p{L}{2,24}/gu, "[email]"],
+  [/[\p{L}\p{N}._%+\u2010\u2011-]{1,64}@[\p{L}\p{N}.\u2010\u2011-]{1,253}\.\p{L}{2,24}/gu, "[email]"],
 ];
+
+// ---------------------------------------------------------------- numbers
 
 const digits = (s: string) => s.replace(/\D/g, "");
 
@@ -34,27 +85,68 @@ function luhn(number: string): boolean {
   return sum % 10 === 0;
 }
 
-/** Cards can sit next to other numbers ("4111 1111 1111 1111 12 27"), so check every run of whole groups. */
+/** Number ranges of Visa, Mastercard, Amex, Diners, JCB, Discover and UnionPay, by length. */
+const isCard = (n: string) =>
+  (n.length === 14 ? /^3[068]/ : n.length === 15 ? /^3[47]/ : /^(?:4|5[1-5]|2[2-7]|35|6(?:011|2|4[4-9]|5))/).test(n) && luhn(n);
+const CARD_SHAPES = ["4,4,4,4", "4,4,4,4,3", "4,6,5", "4,6,4", "8,8"];
+
+/**
+ * Cards can sit next to other numbers ("4111 1111 1111 1111 12 27"), so every run of whole groups is checked.
+ * In a longer row of four-digit numbers only every fourth start (and the last) counts: a table is not a card.
+ */
 function maskCards(run: string): string {
-  const parts = run.split(/([ -])/); // groups at even positions, separators at odd ones
-  for (let from = 0; from < parts.length; from += 2) {
-    let number = "";
-    for (let to = from; to < parts.length && number.length <= 19; to += 2) {
-      number += parts[to];
-      if (number.length >= 13 && number.length <= 19 && luhn(number)) {
-        return parts.slice(0, from).join("") + "[card]" + (parts[to + 1] ?? "") + maskCards(parts.slice(to + 2).join(""));
-      }
-    }
+  const parts = run.split(re(`(${SEP})`)); // groups at even positions, separators at odd ones
+  const groups = parts.filter((_, i) => i % 2 === 0);
+  const fours = (from: number, step: 1 | -1) => {
+    let n = 0;
+    while (groups[from + n * step]?.length === 4) n++;
+    return n;
+  };
+  let out = "";
+  for (let from = 0; from < groups.length; from++) {
+    const size = [1, 2, 3, 5, 4].find((n) => {
+      const taken = groups.slice(from, from + n);
+      const number = taken.join("");
+      if (taken.length < n || number.length < 13 || number.length > 19 || !isCard(number)) return false;
+      if (n === 1) return true;
+      if (!CARD_SHAPES.includes(taken.map((g) => g.length).join())) return false;
+      return n < 4 || (fours(from, -1) - 1) % 4 === 0 || fours(from, 1) === 4;
+    });
+    out += size ? "[card]" : groups[from];
+    if (size) from += size - 1;
+    out += parts[from * 2 + 1] ?? "";
   }
-  return run;
+  return out;
 }
 
+const phone = (min: number, max: number) => (m: string) => {
+  const n = digits(m).length;
+  // "0900 20240115" is a time and a date.
+  return n >= min && n <= max && !/(?<!\d)(?:19|20)\d\d(?:0[1-9]|1[0-2])[0-3]\d$/.test(m) ? "[phone]" : m;
+};
+const START = "(?<![\\w.-])";
+const END = "(?![\\w-]|\\.\\d)";
+
+/** National formats covered: US, UK, France, Germany, India, Brazil; any country with a leading `+`. */
 const NUMBERS: Rule[] = [
-  [/(?<![\w.])\d[\d -]{11,200}\d(?![\w])/g, maskCards],
-  [/(?<![\w-])\d{3}([- ])\d{2}\1\d{4}(?![\w-])/g, "[ssn]"],
-  [/(?<![\w])\+\d[\d ().-]{6,20}\d(?!\w)/g, (m) => (digits(m).length >= 8 && digits(m).length <= 15 ? "[phone]" : m)],
-  [/(?<![\w.-])(?:1[ .-])?(?:\(\d{3}\) ?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-])/g, "[phone]"],
-  [/(?<![\w.-])0\d{2,4}[ -]\d{3,4}[ -]\d{3,4}(?![\w-])/g, "[phone]"],
+  [re(`(?<![\\w.])\\d[\\d${SPACES}${HYPHENS}]{11,200}\\d(?!\\w)`), maskCards],
+  [re(`(?<![\\w-])\\d{3}(${SEP})\\d{2}\\1\\d{4}(?![\\w-])`), "[ssn]"],
+  [re(`(?<!\\w)\\+\\d[\\d().\\/${SPACES}${HYPHENS}]{6,20}\\d(?!\\w)`), phone(8, 15)],
+  [re(`${START}00(?:1|[34]\\d|55|61|91)(?:${S}?\\(0\\))?(?:[.${SPACES}${HYPHENS}]?\\d{1,11}){1,6}${END}`), phone(11, 16)],
+  [re(`${START}(?:1[.${SPACES}${HYPHENS}])?(?:\\(\\d{3}\\)${S}?|\\d{3}[.${SPACES}${HYPHENS}])\\d{3}[.${SPACES}${HYPHENS}]\\d{4}(?![\\w-])`), "[phone]"],
+  // 06 12 34 56 78
+  [re(`${START}0[1-9]([.${SPACES}${HYPHENS}])\\d{2}(?:\\1\\d{2}){3}(?!\\1?\\d)${END}`), "[phone]"],
+  // 07911 123456, 020 7946 0958, 0171/1234567, 0171 12 34 567
+  [re(`${START}0[1-9]\\d{1,3}(?:${S}?\\/${S}?|${SEP})\\d{2,8}(?:${SEP}\\d{2,4}){0,3}${END}`), phone(9, 12)],
+  [re(`${START}\\(0\\d{2,4}\\)${S}?\\d{3,8}(?:${SEP}\\d{3,4}){0,2}${END}`), phone(9, 12)],
+  // 98765 43210, unless it is part of a row of numbers
+  [re(`(?<!\\d${S})${START}0?[6-9]\\d{4}${SEP}\\d{5}(?!${S}\\d)${END}`), "[phone]"],
+  [re(`${START}\\(\\d{2}\\)${S}?9?\\d{4}${SEP}\\d{4}${END}`), "[phone]"],
+  // Ten plain digits are more often an id, so they need a word that says otherwise.
+  [
+    /(?<!\p{L})(t[eé]l(?:[eé]phone|efon)?|phone|mobile?|cell|fax|whatsapp|handy|portable)((?:\s?(?:no|nr|number))?\.?[\s:=#]{0,4})\d{9,12}(?!\w)/giu,
+    "$1$2[phone]",
+  ],
 ];
 
 const apply = (text: string, rules: Rule[]) =>
@@ -64,7 +156,8 @@ const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 
 export function redactText(text: string): string {
   // Chunk and document ids are needed to read a trace, and their digits can look like a card or a phone.
-  return apply(text, SECRETS)
+  // Zero-width characters inside a number are invisible, and would hide it from every rule.
+  return apply(text.replace(/(?<=\d)[\u200b-\u200d\u2060\ufeff\u00ad]+(?=\d)/g, ""), SECRETS)
     .split(UUID)
     .map((part, i) => (i % 2 ? part : apply(part, NUMBERS)))
     .join("");
