@@ -34,7 +34,7 @@ export default function UploadView({ docs, settings: { chunkSize, chunkOverlap }
 
       <DocumentsLoadError docs={docs} />
 
-      {!docs.loadError && !docs.loading && docs.documents.length === 0 && (
+      {!docs.loadError && !docs.loading && docs.totalDocuments === 0 && (
         <div className="mx-auto mb-5 max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--panel)] px-4 py-3 text-center">
           <span className="mono text-[11px] text-[var(--text)]">
             No documents indexed yet. Drop files to start building your knowledge base.

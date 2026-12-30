@@ -37,15 +37,11 @@ export default function RAGBase() {
 
   const settings = useRetrievalSettings();
   const { useHybridSearch } = settings;
-  const docs = useDocuments({ onError: setError, onLoaded: openChat });
+  // The inspector and the chart list every document; the other views work from pages and server totals.
+  const docs = useDocuments({ needAll: view === VIEWS.CHUNKS || view === VIEWS.ANALYTICS, onError: setError, onLoaded: openChat });
   const ingestion = useIngestion({ docs, settings, onError: setError, onComplete: openChat });
   const chat = useChat({ settings, visible: view === VIEWS.CHAT, onError: setError });
-  const inspector = useChunkInspector({
-    documents: docs.documents,
-    visible: view === VIEWS.CHUNKS,
-    useHybridSearch,
-    onError: setError,
-  });
+  const inspector = useChunkInspector({ useHybridSearch, onError: setError });
   const summaries = useDocSummaries(setError);
 
   useEffect(() => {
@@ -66,12 +62,16 @@ export default function RAGBase() {
   const openPaste = () => setPasteOpen(true);
   const askClearAll = () => setConfirmClearOpen(true);
 
+  const removeDocument = async (id: string) => {
+    if (await docs.remove(id)) inspector.forgetDocument(id);
+  };
+
   const clearAll = async () => {
     setConfirmClearOpen(false);
     if (!(await docs.removeAll())) return;
     chat.reset();
     summaries.reset();
-    inspector.clearResults();
+    inspector.reset();
     setView(VIEWS.UPLOAD);
   };
 
@@ -167,6 +167,7 @@ export default function RAGBase() {
                     onFiles={uploadFiles}
                     onPaste={openPaste}
                     onRetry={ingestion.retry}
+                    onRemove={removeDocument}
                     onClearAll={askClearAll}
                   />
                 )}

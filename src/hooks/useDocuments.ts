@@ -1,66 +1,138 @@
-import { useCallback, useEffect, useState } from "react";
-import { deleteAllDocuments, deleteDocument, fetchDocuments } from "@/lib/client/documents";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  appendPage,
+  EMPTY_LIST,
+  listFromPage,
+  mergeFirstPage,
+  patchInList,
+  removeFromList,
+  type DocumentList,
+} from "@/lib/client/documentList";
+import { deleteAllDocuments, deleteDocument, fetchDocumentPage } from "@/lib/client/documents";
 import { errorToMessage } from "@/lib/client/http";
 import type { StoredDocument } from "@/lib/client/types";
 
-/** The user's document list as stored in Supabase, plus the actions that change it. */
-export function useDocuments({ onError, onLoaded }: { onError: (msg: string) => void; onLoaded: () => void }) {
-  const [documents, setDocuments] = useState<StoredDocument[]>([]);
-  const [totalChunks, setTotalChunks] = useState(0);
+/**
+ * The user's document list, loaded page by page, plus the actions that change it. `documents` is only what
+ * has been loaded so far: use `totalDocuments` / `totalChunks` for counts, and pass `needAll` when a view
+ * has to show every document.
+ */
+export function useDocuments({
+  needAll,
+  onError,
+  onLoaded,
+}: {
+  needAll: boolean;
+  onError: (msg: string) => void;
+  onLoaded: () => void;
+}) {
+  const [list, setList] = useState(EMPTY_LIST);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [synced, setSynced] = useState(false); // documents exist in Supabase
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  /** Bumped every time the server's first page is applied, so ingestion can look for work to resume. */
+  const [syncCount, setSyncCount] = useState(0);
+  // The latest list, readable from async code without stale closures. Only change it through update().
+  const listRef = useRef(list);
+  const update = useCallback((change: (current: DocumentList) => DocumentList) => {
+    listRef.current = change(listRef.current);
+    setList(listRef.current);
+  }, []);
 
-  const load = useCallback(async (quiet = false) => {
-    if (!quiet) setLoading(true);
+  // First-page responses can arrive out of order, or describe the list as it was before a delete. Each request
+  // takes a number; a response is dropped if a later request, or a delete, has already been applied.
+  const seq = useRef(0);
+  const applied = useRef(0);
+  const fetchFirstPage = useCallback(async () => {
+    const ticket = ++seq.current;
+    const page = await fetchDocumentPage();
+    if (ticket < applied.current) return null;
+    applied.current = ticket;
+    return page;
+  }, []);
+  const dropInFlight = () => {
+    applied.current = ++seq.current;
+  };
+
+  /** (Re)load from scratch, with the loading state and error card. */
+  const load = useCallback(async () => {
+    setLoading(true);
     try {
-      const data = await fetchDocuments();
+      const page = await fetchFirstPage();
+      if (!page) return;
       setLoadError(null);
-      setDocuments(data.documents);
-      setTotalChunks(data.totalChunks);
-      if (data.documents.length) {
-        setSynced(true);
-        if (!quiet) onLoaded();
-      }
+      setMoreError(null);
+      update(() => listFromPage(page));
+      setSyncCount((n) => n + 1);
+      if (page.documents.length) onLoaded();
     } catch (e) {
       console.error("[API /api/documents]", e);
-      setDocuments([]);
-      setTotalChunks(0);
+      update(() => EMPTY_LIST);
       setLoadError(errorToMessage(e));
-      setSynced(false);
     } finally {
-      if (!quiet) setLoading(false);
+      setLoading(false);
     }
-  }, [onLoaded]);
+  }, [fetchFirstPage, onLoaded, update]);
+
+  /** Quietly bring the first page and the totals up to date. Throws on failure, leaving the list as it was. */
+  const refresh = useCallback(async (): Promise<DocumentList> => {
+    const page = await fetchFirstPage();
+    if (page) {
+      setLoadError(null);
+      update((l) => mergeFirstPage(l, page));
+      setSyncCount((n) => n + 1);
+    }
+    return listRef.current;
+  }, [fetchFirstPage, update]);
+
+  const loadMore = useCallback(
+    async (limit?: number) => {
+      const cursor = listRef.current.nextCursor;
+      if (!cursor) return;
+      setLoadingMore(true);
+      setMoreError(null);
+      try {
+        const page = await fetchDocumentPage({ cursor, limit });
+        update((l) => appendPage(l, cursor, page));
+      } catch (e) {
+        console.error("[API /api/documents] next page", e);
+        setMoreError(errorToMessage(e));
+      } finally {
+        setLoadingMore(false);
+      }
+    },
+    [update]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const patch = useCallback((id: string, changes: Partial<StoredDocument>) => {
-    setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, ...changes } : d)));
-  }, []);
+  // Views that list every document walk the remaining pages; an error stops the walk until Retry.
+  useEffect(() => {
+    if (needAll && list.nextCursor && !loadingMore && !moreError) void loadMore(100);
+  }, [needAll, list.nextCursor, loadingMore, moreError, loadMore]);
 
-  const add = (created: StoredDocument[]) => {
-    setDocuments([...documents, ...created]);
-    setLoadError(null);
-    setTotalChunks((t) => t + created.reduce((s, d) => s + d.chunks, 0));
-    setSynced(true);
-  };
+  const patch = useCallback(
+    (id: string, changes: Partial<StoredDocument>) => update((l) => patchInList(l, id, changes)),
+    [update]
+  );
 
-  const remove = async (id: string) => {
-    const removed = documents.find((d) => d.id === id);
+  /** Resolves false (after reporting the error) when the server refused. */
+  const remove = async (id: string): Promise<boolean> => {
     try {
       await deleteDocument(id);
     } catch (e) {
       console.error("[API DELETE /api/documents/:id]", e);
       onError(errorToMessage(e));
-      return;
+      return false;
     }
-    const updated = documents.filter((d) => d.id !== id);
-    setDocuments(updated);
-    setTotalChunks((t) => Math.max(0, t - (removed?.chunks ?? 0)));
-    if (!updated.length) setSynced(false);
+    dropInFlight();
+    update((l) => removeFromList(l, id));
+    // The server's totals are the truth (a half-embedded document has fewer chunks than planned).
+    refresh().catch((e) => console.error("[API /api/documents] refresh after delete", e));
+    return true;
   };
 
   /** Deletes everything; resolves false (after reporting the error) when the server refused. */
@@ -72,14 +144,22 @@ export function useDocuments({ onError, onLoaded }: { onError: (msg: string) => 
       onError(errorToMessage(e));
       return false;
     }
-    setDocuments([]);
-    setTotalChunks(0);
+    dropInFlight();
+    update(() => EMPTY_LIST);
     setLoadError(null);
-    setSynced(false);
+    setMoreError(null);
     return true;
   };
 
-  return { documents, totalChunks, loading, loadError, synced, load, patch, add, remove, removeAll };
+  return {
+    ...list,
+    /** At least one document is stored in Supabase. */
+    synced: list.totalDocuments > 0,
+    hasMore: list.nextCursor !== null,
+    loading, loadError, load, refresh, syncCount,
+    loadingMore, moreError, loadMore,
+    patch, remove, removeAll,
+  };
 }
 
 export type DocumentsState = ReturnType<typeof useDocuments>;

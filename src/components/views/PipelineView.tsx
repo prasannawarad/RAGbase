@@ -209,7 +209,7 @@ export default function PipelineView({
           {[
             ["Storage", "Supabase", "var(--primary)"],
             ["Scope", "Your account (RLS)", "var(--accent)"],
-            ["Documents", `${docs.documents.length} saved`, "var(--accent2)"],
+            ["Documents", `${docs.totalDocuments} saved`, "var(--accent2)"],
             ["Vectors", `${docs.totalChunks} embeddings`, "var(--warn)"],
             ["Status", docs.synced ? "✓ Synced" : "Not saved", docs.synced ? "var(--accent)" : "var(--text)"],
           ].map(([k, v, c]) => (

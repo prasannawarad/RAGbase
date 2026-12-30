@@ -1,10 +1,12 @@
+import MoreDocuments from "@/components/MoreDocuments";
 import { S } from "@/components/styles";
 import { chunkScore, fileTypeIcon, ScoreBar, scoreTone, SearchModeBadge, ViewTitle } from "@/components/ui";
+import DocumentChunks from "@/components/views/DocumentChunks";
 import type { ChunkInspectorState } from "@/hooks/useChunkInspector";
 import type { DocumentsState } from "@/hooks/useDocuments";
 
 export default function ChunksView({
-  docs: { documents },
+  docs,
   inspector,
   useHybridSearch,
 }: {
@@ -12,7 +14,8 @@ export default function ChunksView({
   inspector: ChunkInspectorState;
   useHybridSearch: boolean;
 }) {
-  const { documentId, setDocumentId, query, setQuery, results, searching, search, expanded, toggle, chunksByDocId } = inspector;
+  const { documentId, setDocumentId, query, setQuery, results, searching, search, expanded, toggle, jumpTarget, clearJump } = inspector;
+  const { documents } = docs;
   return (
     <div style={{ animation: "fadeUp 0.4s ease" }}>
       <div style={S.viewHead}>
@@ -91,34 +94,23 @@ export default function ChunksView({
 
       <div style={S.card}>
         <h3 style={S.cardTitle}>📦 All Chunks by Document</h3>
-        {documents.map((doc) => {
-          const docChunks = chunksByDocId[doc.id] ?? [];
-          return (
-            <details
-              key={doc.id}
-              open={expanded[doc.id] ?? false}
-              onToggle={(e) => toggle(doc.id, e.currentTarget.open)}
-              style={{ marginBottom: 8 }}
-            >
-              <summary style={{ cursor: "pointer", padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, fontWeight: 600, color: "var(--text-bright)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>{fileTypeIcon(doc.fileType)} {doc.name}</span>
-                <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{docChunks.length} chunks</span>
-              </summary>
-              <div style={{ padding: "8px 0" }}>
-                {docChunks.map((c, ci) => (
-                  <div
-                    key={c.id ?? ci}
-                    data-chunk-jump={c.id}
-                    style={{ padding: "6px 10px", marginBottom: 3, borderLeft: "2px solid var(--border)", fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", lineHeight: 1.4 }}
-                  >
-                    <span style={{ color: "var(--primary)", fontWeight: 700 }}>#{c.metadata?.chunkIndex}</span>{" "}
-                    {c.text.substring(0, 200)}{c.text.length > 200 ? "…" : ""}
-                  </div>
-                ))}
-              </div>
-            </details>
-          );
-        })}
+        {documents.map((doc) => (
+          <details
+            key={doc.id}
+            open={expanded[doc.id] ?? false}
+            onToggle={(e) => toggle(doc.id, e.currentTarget.open)}
+            style={{ marginBottom: 8 }}
+          >
+            <summary style={{ cursor: "pointer", padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, fontWeight: 600, color: "var(--text-bright)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span>{fileTypeIcon(doc.fileType)} {doc.name}</span>
+              <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{doc.status === "indexed" ? doc.chunks : doc.chunksDone} chunks</span>
+            </summary>
+            {expanded[doc.id] && (
+              <DocumentChunks doc={doc} jumpToId={jumpTarget?.docId === doc.id ? jumpTarget.chunkId : null} onJumped={clearJump} />
+            )}
+          </details>
+        ))}
+        <MoreDocuments docs={docs} auto />
       </div>
     </div>
   );

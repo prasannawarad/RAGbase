@@ -20,7 +20,7 @@ export default function DocumentRow({
   onRemove: () => void;
 }) {
   return (
-    <div style={{ ...S.card, animation: `slideIn 0.3s ease ${index * 0.04}s both` }}>
+    <div style={{ ...S.card, animation: `slideIn 0.3s ease ${(index % 50) * 0.04}s both` }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
         <div style={{ flex: "1 1 220px", minWidth: 0 }}>
           <h3 style={{ fontSize: 15, fontWeight: 700, color: "var(--text-bright)", marginBottom: 6, overflowWrap: "anywhere" }}>
@@ -92,7 +92,7 @@ export default function DocumentRow({
       )}
 
       <div style={{ marginTop: 8, padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", maxHeight: 60, overflow: "hidden", lineHeight: 1.5 }}>
-        {doc.text.substring(0, 250)}…
+        {doc.preview}…
       </div>
     </div>
   );

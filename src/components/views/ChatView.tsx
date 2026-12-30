@@ -33,7 +33,7 @@ export default function ChatView({
         <div className="min-w-0">
           <ViewTitle>Knowledge Q&A</ViewTitle>
           <div className="flex flex-wrap items-center gap-2" style={{ marginTop: 2 }}>
-            <p className="text-sm text-[var(--text)] md:text-base">{docs.documents.length} docs · {docs.totalChunks} chunks</p>
+            <p className="text-sm text-[var(--text)] md:text-base">{docs.totalDocuments} docs · {docs.totalChunks} chunks</p>
             <SearchModeBadge mode={useHybridSearch ? "hybrid" : "vector"} />
             <span style={{ fontSize: 12, color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>⟳ Streaming</span>
           </div>

@@ -1,22 +1,10 @@
+import type { DocumentListItem } from "@/lib/api/documents";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 export type SearchMode = "hybrid" | "vector";
 
-export type StoredDocument = {
-  id: string;
-  name: string;
-  text: string;
-  chunks: number;
-  charCount: number;
-  wordCount: number;
-  avgChunkSize: number;
-  pages?: number | null;
-  fileType?: string;
-  status?: string;
-  chunksDone?: number;
-  error?: string | null;
-  uploadedAt?: string;
-};
+/** Document metadata as listed by GET /api/documents: a short `preview`, never the full text. */
+export type StoredDocument = DocumentListItem;
 
 export type ProcessLogEntry = { time: string; msg: string };
 

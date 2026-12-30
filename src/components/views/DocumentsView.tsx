@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import DocumentsLoadError from "@/components/DocumentsLoadError";
+import MoreDocuments from "@/components/MoreDocuments";
 import { S } from "@/components/styles";
 import { ViewTitle } from "@/components/ui";
 import DocumentRow from "@/components/views/DocumentRow";
@@ -7,12 +8,13 @@ import type { DocSummariesState } from "@/hooks/useDocSummaries";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import { takeFiles } from "@/lib/client/files";
 
-export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRetry, onClearAll }: {
+export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRetry, onRemove, onClearAll }: {
   docs: DocumentsState;
   summaries: DocSummariesState;
   onFiles: (files: File[]) => void;
   onPaste: () => void;
   onRetry: (id: string) => void;
+  onRemove: (id: string) => void;
   onClearAll: () => void;
 }) {
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -22,7 +24,7 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
         <div>
           <ViewTitle>Knowledge Base</ViewTitle>
           <p className="text-sm text-[var(--text)] md:text-base">
-            {docs.documents.length} documents · {docs.totalChunks} vectors ·{" "}
+            {docs.totalDocuments} documents · {docs.totalChunks} vectors ·{" "}
             <span style={{ color: docs.synced ? "var(--accent)" : "var(--text)" }}>
               {docs.synced ? "✓ persisted" : "not saved"}
             </span>
@@ -31,13 +33,13 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
         <div style={{ display: "flex", gap: 8 }}>
           <button onClick={() => docFileInputRef.current?.click()} className="hov" style={S.btnPri}>+ Add</button>
           <input ref={docFileInputRef} type="file" accept=".txt,.md,.csv,.pdf" multiple onChange={(e) => onFiles(takeFiles(e.target))} style={{ display: "none" }} />
-          {docs.documents.length > 0 && (
+          {docs.totalDocuments > 0 && (
             <button onClick={onClearAll} className="hov" style={S.btnDanger}>Clear All + DB</button>
           )}
         </div>
       </div>
 
-      {docs.documents.length === 0 ? (
+      {docs.totalDocuments === 0 ? (
         docs.loadError ? (
           <DocumentsLoadError docs={docs} />
         ) : (
@@ -63,10 +65,11 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
               summary={summaries.summaries[doc.id]}
               summarizing={summaries.loading}
               onRetry={() => onRetry(doc.id)}
-              onSummarize={() => void summaries.summarize(doc)}
-              onRemove={() => void docs.remove(doc.id)}
+              onSummarize={() => void summaries.summarize(doc.id)}
+              onRemove={() => onRemove(doc.id)}
             />
           ))}
+          <MoreDocuments docs={docs} />
         </div>
       )}
     </div>

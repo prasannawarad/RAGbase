@@ -13,6 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import MoreDocuments from "@/components/MoreDocuments";
 import { S } from "@/components/styles";
 import { ConfBadge, SearchModeBadge, ViewTitle } from "@/components/ui";
 import type { DocumentsState } from "@/hooks/useDocuments";
@@ -51,14 +52,14 @@ export default function AnalyticsView({ docs, queryLog }: { docs: DocumentsState
       <div style={S.viewHead}>
         <div>
           <ViewTitle>Analytics</ViewTitle>
-          <p className="text-sm text-[var(--text)] md:text-base">{queryLog.length} queries logged · {docs.documents.length} documents</p>
+          <p className="text-sm text-[var(--text)] md:text-base">{queryLog.length} queries logged · {docs.totalDocuments} documents</p>
         </div>
       </div>
 
       {/* KPI Row */}
       <div className="mb-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {[
-          { label: "Documents", value: docs.documents.length, color: "var(--primary)" },
+          { label: "Documents", value: docs.totalDocuments, color: "var(--primary)" },
           { label: "Total Chunks", value: docs.totalChunks, color: "var(--accent)" },
           { label: "Queries", value: queryLog.length, color: "var(--accent2)" },
           {
@@ -86,6 +87,7 @@ export default function AnalyticsView({ docs, queryLog }: { docs: DocumentsState
               <Bar dataKey="chunks" fill="var(--primary)" radius={[2, 2, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+          <MoreDocuments docs={docs} auto />
         </div>
 
         {/* Confidence distribution */}

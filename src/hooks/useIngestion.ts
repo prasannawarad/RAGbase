@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { chunkText } from "@/lib/chunker";
+import { fetchUnfinishedDocuments } from "@/lib/client/documents";
 import { errorToMessage } from "@/lib/client/http";
 import { driveIngestion, queueDocument, type IngestProgress } from "@/lib/client/ingest";
 import { extractPDFText } from "@/lib/client/pdf";
-import type { ProcessLogEntry, StoredDocument } from "@/lib/client/types";
+import type { ProcessLogEntry } from "@/lib/client/types";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import type { RetrievalSettings } from "@/hooks/useRetrievalSettings";
 
@@ -29,26 +30,33 @@ export function useIngestion({
   const [step, setStep] = useState("");
   const [progress, setProgress] = useState(0);
   const [log, setLog] = useState<ProcessLogEntry[]>([]);
-  const { documents, load, patch } = docs;
-
-  // Resume ingestion for documents left unfinished (tab closed or reloaded mid-upload).
+  const { refresh, patch, syncCount, totalDocuments } = docs;
+  /** Documents this tab is already driving, so an upload, a retry and a resume never double up. */
   const drivingRef = useRef<Set<string>>(new Set());
+
+  // Resume documents left unfinished (tab closed or reloaded mid-upload). Asks the server each time the list
+  // is synced instead of scanning the loaded rows: an unfinished document can be on a page nobody has opened.
   useEffect(() => {
-    for (const d of documents) {
-      if ((d.status !== "queued" && d.status !== "processing") || drivingRef.current.has(d.id)) continue;
-      drivingRef.current.add(d.id);
-      void driveIngestion(d.id, (p) => patch(d.id, toPatch(p)))
-        .then(() => load(true))
-        .catch((err) => console.error("[resume ingestion]", d.id, err))
-        .finally(() => drivingRef.current.delete(d.id));
-    }
-  }, [documents, load, patch]);
+    if (!syncCount) return;
+    fetchUnfinishedDocuments()
+      .then((unfinished) => {
+        for (const { id } of unfinished) {
+          if (drivingRef.current.has(id)) continue;
+          drivingRef.current.add(id);
+          void driveIngestion(id, (p) => patch(id, toPatch(p)))
+            .then(() => refresh())
+            .catch((err) => console.error("[resume ingestion]", id, err))
+            .finally(() => drivingRef.current.delete(id));
+        }
+      })
+      .catch((err) => console.error("[resume ingestion] could not list unfinished documents", err));
+  }, [syncCount, refresh, patch]);
 
   const retry = (docId: string) => {
     if (drivingRef.current.has(docId)) return;
     drivingRef.current.add(docId);
     void driveIngestion(docId, (p) => patch(docId, toPatch(p)), { retry: true })
-      .then(() => load(true))
+      .then(() => refresh())
       .catch((err) => onError(errorToMessage(err)))
       .finally(() => drivingRef.current.delete(docId));
   };
@@ -65,7 +73,7 @@ export function useIngestion({
       setStep("Parsing documents...");
       setProgress(5);
 
-      const createdDocs: StoredDocument[] = [];
+      let created = 0;
       const chunked = texts.map((doc) => ({
         ...doc,
         chunks: chunkText(doc.text, { chunkSize, overlap: chunkOverlap }).map((c) => c.text),
@@ -85,40 +93,46 @@ export function useIngestion({
         setProgress(percent(processedChunks));
         addLog(`POST /api/ingest — queueing ${chunks.length} chunks`);
 
-        const { document: queued, duplicate } = await queueDocument({
+        const { document, duplicate } = await queueDocument({
           documentName: doc.name,
           chunks,
           fileType: doc.fileType,
           pages: doc.pages,
         });
-        let finalDoc = queued;
         if (duplicate) {
           addLog(`"${doc.name}" was already uploaded — reusing the existing copy (no embedding quota spent)`);
         }
-        if (finalDoc.status !== "indexed") {
+        if (document.status !== "indexed") {
           addLog(`Embedding "${doc.name}" in batches (resumable)…`);
           const base = processedChunks;
-          const result = await driveIngestion(finalDoc.id, (p) => {
+          drivingRef.current.add(document.id);
+          const result = await driveIngestion(document.id, (p) => {
+            patch(document.id, toPatch(p));
             setStep(`Embedding "${doc.name}" — ${p.chunksDone}/${p.chunkCount} chunks`);
             setProgress(percent(base + p.chunksDone));
-          });
+          }).finally(() => drivingRef.current.delete(document.id));
           if (result.status === "failed") {
             throw new Error(`"${doc.name}" could not be indexed: ${result.error ?? "unknown error"}. You can retry it from the Documents tab.`);
           }
-          finalDoc = { ...finalDoc, status: "indexed", chunksDone: result.chunksDone };
         }
-        // A duplicate upload returns the existing document: don't list it twice.
-        if (!documents.some((d) => d.id === finalDoc.id)) createdDocs.push(finalDoc);
+        if (!duplicate) created++; // a duplicate upload returns the existing document
         processedChunks += chunks.length;
       }
 
       setProgress(92);
       setStep("Finalizing…");
-      docs.add(createdDocs);
-      addLog(`Saved to Supabase — ${createdDocs.length} document(s), ${processedChunks} chunks`);
+      let list;
+      try {
+        list = await refresh();
+      } catch (err) {
+        onError(`Upload finished, but the document list could not be refreshed: ${errorToMessage(err)}. Reload the page to see it.`);
+        setProcessing(false);
+        return;
+      }
+      addLog(`Saved to Supabase — ${created} document(s), ${processedChunks} chunks`);
       setProgress(100);
       setStep("Pipeline complete!");
-      addLog(`Knowledge base ready: ${[...documents, ...createdDocs].reduce((s, d) => s + d.chunks, 0)} chunks in database`);
+      addLog(`Knowledge base ready: ${list.totalChunks} chunks in database`);
 
       setTimeout(() => {
         onComplete();
@@ -132,6 +146,8 @@ export function useIngestion({
       addLog(`ERROR: ${message}`);
       onError("Processing failed: " + message);
       setProcessing(false);
+      // Show what did get stored, including the failed document and its Retry button.
+      refresh().catch((e) => console.error("[API /api/documents] refresh after failed upload", e));
     }
   };
 
@@ -162,7 +178,7 @@ export function useIngestion({
   };
 
   const submitText = (name: string, text: string) =>
-    void processDocuments([{ name: name || `Pasted Doc ${documents.length + 1}`, text, fileType: "text" }]);
+    void processDocuments([{ name: name || `Pasted Doc ${totalDocuments + 1}`, text, fileType: "text" }]);
 
   return { processing, step, progress, log, retry, uploadFiles, submitText };
 }

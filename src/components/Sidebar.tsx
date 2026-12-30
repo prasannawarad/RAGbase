@@ -56,10 +56,10 @@ export default function Sidebar({
       <div style={S.sidebarNav} className="flex-1 min-h-0 overflow-y-auto transition-all duration-200">
         {[
           { id: VIEWS.UPLOAD, icon: "⬆", label: "Upload" },
-          { id: VIEWS.DOCUMENTS, icon: "📚", label: "Documents", count: docs.documents.length },
-          { id: VIEWS.CHAT, icon: "💬", label: "Chat", disabled: !docs.documents.length },
-          { id: VIEWS.CHUNKS, icon: "🔬", label: "Chunk Inspector", disabled: !docs.documents.length },
-          { id: VIEWS.ANALYTICS, icon: "📊", label: "Analytics", disabled: !docs.documents.length },
+          { id: VIEWS.DOCUMENTS, icon: "📚", label: "Documents", count: docs.totalDocuments },
+          { id: VIEWS.CHAT, icon: "💬", label: "Chat", disabled: !docs.totalDocuments },
+          { id: VIEWS.CHUNKS, icon: "🔬", label: "Chunk Inspector", disabled: !docs.totalDocuments },
+          { id: VIEWS.ANALYTICS, icon: "📊", label: "Analytics", disabled: !docs.totalDocuments },
           { id: VIEWS.PIPELINE, icon: "⚙️", label: "Pipeline" },
         ].map((item) => (
           <button
@@ -87,7 +87,7 @@ export default function Sidebar({
       <div className="mt-auto flex shrink-0 flex-col border-t border-[var(--border)] transition-all duration-200">
         <div className="grid grid-cols-3 gap-1 px-3.5 py-2.5 text-center text-xs md:text-sm">
           {[
-            { label: "Docs", value: docs.documents.length, color: "var(--primary)" },
+            { label: "Docs", value: docs.totalDocuments, color: "var(--primary)" },
             { label: "Chunks", value: docs.totalChunks, color: "var(--accent)" },
             { label: "Queries", value: queryCount, color: "var(--accent2)" },
           ].map((s) => (

@@ -1,20 +1,13 @@
-import { useEffect, useState } from "react";
-import { fetchDocumentChunks } from "@/lib/client/documents";
+import { useState } from "react";
 import { errorToMessage } from "@/lib/client/http";
 import { fetchRetrieve } from "@/lib/client/retrieve";
-import type { StoredDocument } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
-import type { VectorDoc } from "@/lib/vectorStore";
 
 /** State of the Chunk Inspector: search box, document filter, expanded rows and jump-to-chunk. */
 export function useChunkInspector({
-  documents,
-  visible,
   useHybridSearch,
   onError,
 }: {
-  documents: StoredDocument[];
-  visible: boolean;
   useHybridSearch: boolean;
   onError: (msg: string) => void;
 }) {
@@ -23,44 +16,8 @@ export function useChunkInspector({
   const [results, setResults] = useState<RetrievalResult[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [chunksByDocId, setChunksByDocId] = useState<Record<string, VectorDoc[]>>({});
   /** After navigating from chat Sources, scroll to this chunk. */
   const [jumpTarget, setJumpTarget] = useState<{ docId: string; chunkId: string } | null>(null);
-
-  useEffect(() => {
-    if (!visible || !documents.length) {
-      setChunksByDocId({});
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      const next: Record<string, VectorDoc[]> = {};
-      await Promise.all(
-        documents.map(async ({ id }) => {
-          try {
-            next[id] = await fetchDocumentChunks(id);
-          } catch (e) {
-            console.error(`[API /api/documents/${id}/chunks]`, e);
-          }
-        })
-      );
-      if (!cancelled) setChunksByDocId(next);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [visible, documents]);
-
-  useEffect(() => {
-    if (!visible || !jumpTarget) return;
-    if (!chunksByDocId[jumpTarget.docId]?.some((c) => c.id === jumpTarget.chunkId)) return;
-    const t = window.setTimeout(() => {
-      const el = document.querySelector(`[data-chunk-jump="${jumpTarget.chunkId}"]`);
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
-      setJumpTarget(null);
-    }, 120);
-    return () => clearTimeout(t);
-  }, [visible, jumpTarget, chunksByDocId]);
 
   const search = async () => {
     if (!query.trim()) return;
@@ -90,9 +47,18 @@ export function useChunkInspector({
     setJumpTarget({ docId: s.documentId, chunkId: s.id });
   };
 
+  /** A deleted document must not linger as the search filter. */
+  const forgetDocument = (id: string) => setDocumentId((current) => (current === id ? null : current));
+
+  const reset = () => {
+    setDocumentId(null);
+    setResults(null);
+  };
+
   return {
-    documentId, setDocumentId, query, setQuery, results, clearResults: () => setResults(null),
-    searching, search, expanded, toggle, chunksByDocId, jumpTo,
+    documentId, setDocumentId, query, setQuery, results, reset,
+    searching, search, expanded, toggle, jumpTarget, jumpTo, clearJump: () => setJumpTarget(null),
+    forgetDocument,
   };
 }
 

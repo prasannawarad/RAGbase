@@ -1,5 +1,4 @@
 import { readJsonOnce, sleep } from "@/lib/client/http";
-import type { StoredDocument } from "@/lib/client/types";
 
 export type IngestProgress = {
   status: "queued" | "processing" | "indexed" | "failed";
@@ -52,13 +51,15 @@ export async function driveIngestion(
   }
 }
 
+type IngestedDocument = { id: string; status: string };
+
 /** POST /api/ingest: stores the chunk text and returns the (queued, or already existing) document. */
 export async function queueDocument(payload: {
   documentName: string;
   chunks: string[];
   fileType?: string;
   pages?: number;
-}): Promise<{ document: StoredDocument; duplicate: boolean }> {
+}): Promise<{ document: IngestedDocument; duplicate: boolean }> {
   const res = await fetch("/api/ingest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -68,7 +69,7 @@ export async function queueDocument(payload: {
     error?: string;
     details?: string;
     code?: string;
-    document?: StoredDocument;
+    document?: IngestedDocument;
     duplicate?: boolean;
   }>(res);
   if (!res.ok) {
