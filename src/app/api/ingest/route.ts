@@ -5,9 +5,8 @@ import { addLogFields, setLogUser } from "@/lib/logger";
 import { ingestSchema, LIMITS } from "@/lib/api/schemas";
 import { requireUser } from "@/lib/auth";
 import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
-import { contentHash } from "@/lib/ingestStore";
-
-const STAGE_INSERT_BATCH = 500;
+import { contentHash, joinChunks, stageChunks } from "@/lib/ingestStore";
+import { visibleStatus } from "@/lib/ingestWorker";
 
 type DocRow = {
   id: string;
@@ -21,11 +20,12 @@ type DocRow = {
   pages: number | null;
   file_type: string | null;
   status: string | null;
+  error: string | null;
   uploaded_at: string;
 };
 
 const DOC_COLUMNS =
-  "id, name, raw_text, chunk_count, chunks_done, char_count, word_count, avg_chunk_size, pages, file_type, status, uploaded_at";
+  "id, name, raw_text, chunk_count, chunks_done, char_count, word_count, avg_chunk_size, pages, file_type, status, error, uploaded_at";
 
 function toClientDocument(row: DocRow) {
   return {
@@ -39,7 +39,7 @@ function toClientDocument(row: DocRow) {
     avgChunkSize: row.avg_chunk_size ?? 0,
     pages: row.pages,
     fileType: row.file_type ?? "text",
-    status: row.status ?? "queued",
+    status: visibleStatus(row).status,
     uploadedAt: new Date(row.uploaded_at).toLocaleString(),
   };
 }
@@ -87,7 +87,7 @@ async function ingest(req: Request) {
     return NextResponse.json({ document: toClientDocument(existing), duplicate: true });
   }
 
-  const rawText = chunks.join("\n\n");
+  const rawText = joinChunks(chunks);
   const avgChunkSize = Math.round(chunks.reduce((acc, c) => acc + c.length, 0) / chunks.length);
 
   const { data: inserted, error } = await supabase
@@ -122,20 +122,15 @@ async function ingest(req: Request) {
   const docId = (inserted as DocRow).id;
   addLogFields({ documentId: docId, chunkCount: chunks.length });
 
-  for (let i = 0; i < chunks.length; i += STAGE_INSERT_BATCH) {
-    const rows = chunks.slice(i, i + STAGE_INSERT_BATCH).map((content, j) => ({
-      document_id: docId,
-      user_id: user.id,
-      chunk_index: i + j,
-      content,
-    }));
-    const { error: stageError } = await supabase.from("ingest_chunks").insert(rows);
-    if (stageError) {
-      void reportError("ingest: staging chunks failed", stageError);
-      // Cascade removes any staging rows already written.
-      await supabase.from("documents").delete().eq("id", docId);
-      return apiError(500, "internal_error", "Failed to queue chunks", devDetails(stageError.message));
-    }
+  try {
+    await stageChunks(supabase, user.id, docId, chunks.map((content, chunk_index) => ({ chunk_index, content })));
+  } catch (e) {
+    void reportError("ingest: staging chunks failed", e);
+    // Cascade removes any staging rows already written. If this fails too, or the process dies before it,
+    // /process marks the document failed and Retry rebuilds the missing chunks.
+    const { error: cleanupError } = await supabase.from("documents").delete().eq("id", docId);
+    if (cleanupError) void reportError("ingest: removing the half-queued document failed", cleanupError);
+    return apiError(500, "internal_error", "Failed to queue chunks", devDetails(e instanceof Error ? e.message : undefined));
   }
 
   return NextResponse.json({ document: toClientDocument(inserted as DocRow), duplicate: false }, { status: 202 });

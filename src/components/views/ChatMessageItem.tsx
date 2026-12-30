@@ -1,0 +1,114 @@
+import { AgentTrace, CitedText, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
+import type { ChatMessage } from "@/lib/client/types";
+import type { RetrievalResult } from "@/lib/retrievalResult";
+
+export default function ChatMessageItem({ msg, onShowSources, onFollowUp }: {
+  msg: ChatMessage;
+  onShowSources: (chunks: RetrievalResult[]) => void;
+  onFollowUp: (question: string) => void;
+}) {
+  return (
+    <div style={{
+      display: "flex",
+      justifyContent: msg.role === "user" ? "flex-end" : "flex-start",
+      animation: "fadeUp 0.3s ease",
+    }}>
+      {msg.role === "user" ? (
+        <div
+          style={{
+            maxWidth: "min(88%, 560px)",
+            padding: "11px 14px",
+            borderRadius: "16px 16px 4px 16px",
+            background:
+              "var(--btn-bg)",
+            color: "var(--btn-fg)",
+            boxShadow: "var(--shadow)",
+          }}
+        >
+          <p style={{ fontSize: 13, lineHeight: 1.55, fontWeight: 550 }}>{msg.text}</p>
+          <p className="mono" style={{ fontSize: 11, opacity: 0.7, marginTop: 6, textAlign: "right" }}>
+            {msg.timestamp}
+          </p>
+        </div>
+      ) : msg.streaming ? (
+        /* ─── Streaming message ─── */
+        <div style={{ maxWidth: "min(94%, 680px)", padding: "12px 16px", borderRadius: "16px 16px 16px 4px", background: "var(--panel)", border: "1px solid var(--border)" }}>
+          {msg.agentSteps && <AgentTrace steps={msg.agentSteps} live />}
+          <div className="mono" style={{ fontSize: 12, color: "var(--primary-text)", marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ animation: "pulse 1s infinite" }}>⟳</span>{" "}
+            {msg.agentSteps && !msg.streamText ? "Agent working…" : "Generating…"}
+          </div>
+          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
+            {msg.streamText || " "}
+            <span className="streaming-cursor" />
+          </p>
+        </div>
+      ) : (
+        /* ─── Final assistant message ─── */
+        <div style={{ maxWidth: "min(94%, 680px)", padding: "14px 16px", borderRadius: "16px 16px 16px 4px", background: "var(--panel)", border: "1px solid var(--border)" }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
+            <ConfBadge level={msg.confidence} />
+            <SearchModeBadge mode={msg.searchMode} />
+            {msg.agentSteps && <span className="chip chip-info mono" style={{ fontSize: 11 }}>Agent</span>}
+            <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{msg.timestamp}</span>
+          </div>
+          {msg.agentSteps && msg.agentSteps.length > 0 && <AgentTrace steps={msg.agentSteps} live={false} />}
+          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.8, marginBottom: 10, whiteSpace: "pre-wrap" }}>
+            <CitedText
+              text={msg.text}
+              onCitationClick={(i) => {
+                if (msg.retrievedChunks[i]) onShowSources(msg.retrievedChunks);
+              }}
+            />
+          </p>
+          {msg.interrupted && (
+            <div style={{ marginBottom: 10 }}>
+              <WarnNotice>The answer was interrupted and may be incomplete.</WarnNotice>
+            </div>
+          )}
+          {msg.retrievedChunks.length > 0 && (
+            <div style={{ marginBottom: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => onShowSources(msg.retrievedChunks)}
+                className="hov mono"
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: 999,
+                  border: "1px solid var(--border)",
+                  background: "var(--panel)",
+                  color: "var(--text-bright)",
+                  fontSize: 11,
+                }}
+              >
+                Open sources ({msg.retrievedChunks.length})
+              </button>
+            </div>
+          )}
+          {msg.keyEntities?.length > 0 && (
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8 }}>
+              {msg.keyEntities.map((e, ei) => (
+                <span key={ei} style={{ fontSize: 12, padding: "2px 7px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 8%, transparent)", color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{e}</span>
+              ))}
+            </div>
+          )}
+          {msg.followUps?.length > 0 && (
+            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+              <p style={{ fontSize: 12, color: "var(--text)", marginBottom: 4, fontFamily: "var(--font-mono), ui-monospace, monospace", textTransform: "uppercase" }}>Follow-ups</p>
+              {msg.followUps.map((q, qi) => (
+                <button
+                  key={qi}
+                  onClick={() => onFollowUp(q)}
+                  className="hov"
+                  style={{ display: "block", width: "100%", textAlign: "left", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+                >
+                  → {q}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

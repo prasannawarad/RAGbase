@@ -12,6 +12,9 @@
  *  - Worker dies mid-batch -> the lease expires and another call re-claims the rows.
  *  - Writes are upserts keyed (document_id, chunk_index), so re-processing never duplicates.
  *  - No claimable rows but rows still staged -> another worker holds them; report 'processing'.
+ *  - Nothing staged but chunks missing -> never 'indexed'. The upload is still being staged, so report
+ *    'processing'; without progress for STAGING_GRACE_MS it died, so mark it 'failed'. A retry rebuilds
+ *    the missing chunks from the document's stored text.
  */
 
 export type DocStatus = "queued" | "processing" | "indexed" | "failed";
@@ -23,6 +26,7 @@ export type DocRow = {
   chunk_count: number;
   chunks_done: number;
   error: string | null;
+  updated_at: string;
 };
 
 export type StagedChunk = { id: string; chunk_index: number; content: string; attempts: number };
@@ -40,7 +44,14 @@ export interface IngestStore {
   resetStaged(documentId: string): Promise<void>;
   countStaged(documentId: string): Promise<number>;
   countChunks(documentId: string): Promise<number>;
-  updateDocument(id: string, patch: Partial<Pick<DocRow, "status" | "chunks_done" | "error">>): Promise<void>;
+  /** `unlessIndexed`: a slow worker must not undo a document that another one has finished. */
+  updateDocument(
+    id: string,
+    patch: Partial<Pick<DocRow, "status" | "chunks_done" | "error">>,
+    opts?: { unlessIndexed?: boolean }
+  ): Promise<void>;
+  /** Stage any chunk that is neither stored nor staged, from the document's text. False if one can't be rebuilt. */
+  restageMissing(doc: DocRow): Promise<boolean>;
 }
 
 export type ProcessResult = {
@@ -64,6 +75,28 @@ export type WorkerOptions = {
 export const INGEST_BATCH_SIZE = 8;
 export const INGEST_MAX_ATTEMPTS = 3;
 export const INGEST_BUDGET_MS = 20_000;
+/** Longer than any upload request can run, so an upload still being staged is never declared dead. */
+export const STAGING_GRACE_MS = 120_000;
+
+export const INTERRUPTED_ERROR = "the upload was interrupted before all of its text was saved";
+export const UNREPAIRABLE_ERROR = "part of its text was never saved; remove it and upload the file again";
+
+/**
+ * The status to show for a document row. Rows marked 'indexed' with chunks missing (possible before the
+ * worker checked the count) are shown as failed, which gives the user the Retry that repairs them.
+ */
+export function visibleStatus(row: {
+  status: string | null;
+  chunk_count: number | null;
+  chunks_done: number | null;
+  error: string | null;
+}): { status: string; error: string | null } {
+  const status = row.status ?? "indexed";
+  if (status === "indexed" && (row.chunks_done ?? 0) < (row.chunk_count ?? 0)) {
+    return { status: "failed", error: INTERRUPTED_ERROR };
+  }
+  return { status, error: row.error };
+}
 
 const result = (doc: Pick<DocRow, "chunk_count">, status: DocStatus, done: number, extra: Partial<ProcessResult> = {}): ProcessResult => ({
   status,
@@ -87,28 +120,48 @@ export async function processDocument(
   let doc = await store.getDocument(documentId);
   if (!doc) return null;
 
-  if (doc.status === "indexed") return result(doc, "indexed", doc.chunk_count);
+  let failure = doc.status === "failed" ? (doc.error ?? "Ingestion failed") : null;
+  if (doc.status === "indexed") {
+    const done = await store.countChunks(doc.id);
+    if (done >= doc.chunk_count) {
+      if (doc.chunks_done !== done) await store.updateDocument(doc.id, { chunks_done: done });
+      return result(doc, "indexed", done);
+    }
+    doc = { ...doc, chunks_done: done };
+    failure = INTERRUPTED_ERROR;
+  }
 
-  if (doc.status === "failed") {
-    if (!opts.retry) return result(doc, "failed", doc.chunks_done, { error: doc.error ?? "Ingestion failed" });
+  if (failure !== null) {
+    if (!opts.retry) return result(doc, "failed", doc.chunks_done, { error: failure });
     await store.resetStaged(doc.id);
+    if (!(await store.restageMissing(doc))) {
+      await store.updateDocument(doc.id, { status: "failed", error: UNREPAIRABLE_ERROR });
+      return result(doc, "failed", doc.chunks_done, { error: UNREPAIRABLE_ERROR });
+    }
     await store.updateDocument(doc.id, { status: "processing", error: null });
-    doc = { ...doc, status: "processing", error: null };
   } else if (doc.status === "queued") {
-    await store.updateDocument(doc.id, { status: "processing" });
-    doc = { ...doc, status: "processing" };
+    await store.updateDocument(doc.id, { status: "processing" }, { unlessIndexed: true });
   }
 
   while (now() - started < budgetMs) {
     const batch = await store.claimBatch(doc.id, batchSize);
 
     if (batch.length === 0) {
-      // Nothing claimable. Either we are finished, or another worker holds the remaining rows.
+      // Nothing claimable. Count staged rows first: a worker writes its chunks before it deletes their
+      // staged rows, so a finished document can never be counted as incomplete here.
       const staged = await store.countStaged(doc.id);
       const done = await store.countChunks(doc.id);
-      if (staged === 0) {
+      if (staged > 0) return result(doc, "processing", done); // another worker holds them
+      if (done >= doc.chunk_count) {
         await store.updateDocument(doc.id, { status: "indexed", chunks_done: done, error: null });
         return result(doc, "indexed", done);
+      }
+      const latest = await store.getDocument(doc.id);
+      if (!latest) return null; // deleted meanwhile
+      if (now() - Date.parse(latest.updated_at) > STAGING_GRACE_MS) {
+        const patch = { status: "failed", error: INTERRUPTED_ERROR, chunks_done: done } as const;
+        await store.updateDocument(doc.id, patch, { unlessIndexed: true });
+        return result(doc, "failed", done, { error: INTERRUPTED_ERROR });
       }
       return result(doc, "processing", done);
     }
@@ -122,12 +175,12 @@ export async function processDocument(
         batch.map((b, i) => ({ chunk_index: b.chunk_index, content: b.content, embedding: embeddings[i]! }))
       );
       await store.deleteStaged(ids);
-      await store.updateDocument(doc.id, { chunks_done: await store.countChunks(doc.id) });
+      await store.updateDocument(doc.id, { chunks_done: await store.countChunks(doc.id) }, { unlessIndexed: true });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       const done = await store.countChunks(doc.id);
       if (Math.max(...batch.map((b) => b.attempts)) >= maxAttempts) {
-        await store.updateDocument(doc.id, { status: "failed", error: message, chunks_done: done });
+        await store.updateDocument(doc.id, { status: "failed", error: message, chunks_done: done }, { unlessIndexed: true });
         return result(doc, "failed", done, { error: message });
       }
       await store.releaseClaims(ids);
