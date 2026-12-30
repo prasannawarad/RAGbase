@@ -22,7 +22,8 @@
     "local": "bash scripts/with-local-supabase.sh",
     "dev:local": "bash scripts/with-local-supabase.sh next dev",
     "eval:seed": "tsx scripts/seed-eval.ts",
-    "eval:fixtures": "tsx scripts/eval.ts --dataset evals/dataset.fixtures.json"
+    "eval:fixtures": "tsx scripts/eval.ts --dataset evals/dataset.fixtures.json",
+    "eval:redteam": "tsx scripts/eval.ts --dataset evals/dataset.redteam.json --no-judge"
   },
   "dependencies": {
     "@langchain/core": "1.3.2",

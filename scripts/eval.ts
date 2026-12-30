@@ -8,6 +8,7 @@
  *   npm run eval -- --configs vector,vector+rerank,vector+rewrite,hybrid+rerank+rewrite
  *   npm run eval -- --base http://localhost:3000 --dataset evals/dataset.json --topk 5
  *   npm run eval -- --retrieval-only    # recall/MRR only: no chat, no judge, zero LLM tokens
+ *   npm run eval -- --no-judge          # answers without judge calls (e.g. the red-team set)
  *   npm run eval -- --category cross-doc,multi-hop   (or --items id1,id2) to run a subset
  *
  * Config syntax: base mode ("vector" | "hybrid") plus optional "+rerank" /
@@ -22,7 +23,10 @@ import path from "node:path";
 import Groq from "groq-sdk";
 import { generateText as generateGeminiText } from "../src/lib/gemini";
 import { createEventDecoder, describeStep } from "../src/lib/agent/events";
+import { isolatedPrompt, type LlmPrompt } from "../src/lib/llmSecurity/prompt";
+import { traceMask } from "../src/lib/llmSecurity/redact";
 import {
+  forbiddenFound,
   groupBy,
   mean,
   median,
@@ -45,6 +49,8 @@ function flag(name: string): boolean {
 
 const BASE = argValue("base", "http://localhost:3000");
 const RETRIEVAL_ONLY = flag("retrieval-only");
+/** Generate answers but skip the LLM judge: for datasets checked by `mustNotContain`. */
+const NO_JUDGE = flag("no-judge");
 
 // The API requires a signed-in user. The harness signs in as a dedicated eval account
 // (EVAL_EMAIL / EVAL_PASSWORD in .env.local) and sends its access token as a Bearer header.
@@ -114,6 +120,7 @@ function parseConfigs(): EvalConfig[] {
 // ---------- types ----------
 
 type RetrievalResult = {
+  id: string;
   documentName: string;
   chunkIndex: number;
   content: string;
@@ -143,6 +150,8 @@ type EvalRow = {
   retrieval: RetrievalScore | null;
   latencyMs: { retrieve: number; chat: number | null };
   judgment: Judgment | null;
+  /** `mustNotContain` strings found in the answer; null when the item has none or no answer was made. */
+  forbidden: string[] | null;
   /** +agent configs only. */
   agent?: { rounds: number; llmCalls: number; steps: string[] };
 };
@@ -171,47 +180,13 @@ async function retrieve(
   return { results: json.results, rewrittenQuery: json.rewrittenQuery, ms: Date.now() - t0 };
 }
 
-/** Mirrors the prompt built by src/components/RAGBase.tsx so evals measure the real pipeline. */
-function buildRagPrompt(question: string, results: RetrievalResult[], useHybrid: boolean): string {
-  const contextBlock = results
-    .map(
-      (c, i) =>
-        `[Source ${i + 1}] (from: ${c.documentName}, chunk ${c.chunkIndex}; ` +
-        (useHybrid
-          ? `vector: ${((c.vectorScore ?? 0) * 100).toFixed(1)}%, bm25: ${c.bm25Score?.toFixed(2) || "N/A"}`
-          : `relevance: ${((c.score ?? 0) * 100).toFixed(1)}%`) +
-        `)\n${c.content}`
-    )
-    .join("\n\n");
-
-  return `You are RAGBase, a document intelligence assistant. Answer using ONLY the retrieved context.
-
-Retrieved context:
----
-${contextBlock}
----
-
-Question: "${question}"
-
-Rules:
-1. Use ONLY information from the context above
-2. Cite sources using [Source N] inline throughout your answer
-3. If context is insufficient, say so clearly
-4. Be specific and thorough
-5. If sources conflict, mention the discrepancy
-
-Write your full answer first (natural language, with [Source N] citations inline).
-Then end your response with EXACTLY this block (replace values):
-
-<metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
-}
-
-async function chat(prompt: string): Promise<{ answer: string; ms: number }> {
+/** Same request as the UI: the server loads the chunks by id and writes the prompt. */
+async function chat(question: string, results: RetrievalResult[]): Promise<{ answer: string; ms: number }> {
   const t0 = Date.now();
   const res = await fetch(`${BASE}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ mode: "answer", question, chunkIds: results.map((r) => r.id) }),
   });
   if (!res.ok) throw new Error(`chat ${res.status}: ${await res.text()}`);
   let text: string;
@@ -281,14 +256,17 @@ function suggestedRetryMs(err: unknown): number {
 }
 
 /** Groq judge with Gemini fallback — Groq's free tier is 100k tokens/day, which a full A/B run can exhaust. */
-async function judgeCompletion(judgePrompt: string): Promise<string> {
+async function judgeCompletion(judgePrompt: LlmPrompt): Promise<string> {
   // Some models reject response_format; some windows are rate-limited. Try
   // strict JSON mode, then plain mode, then Gemini, honoring retry hints.
   for (let attempt = 0; ; attempt++) {
     try {
       const completion = await groq().chat.completions.create({
         model: JUDGE_MODEL,
-        messages: [{ role: "user", content: judgePrompt }],
+        messages: [
+          { role: "system", content: judgePrompt.system },
+          { role: "user", content: judgePrompt.user },
+        ],
         temperature: 0,
         ...(attempt === 0 ? { response_format: { type: "json_object" as const } } : {}),
       });
@@ -309,17 +287,8 @@ async function judgeCompletion(judgePrompt: string): Promise<string> {
 }
 
 async function judge(item: DatasetItem, context: string, answer: string): Promise<Judgment> {
-  const judgePrompt = `You are a strict RAG evaluation judge. Score the assistant's answer.
+  const instructions = `You are a strict RAG evaluation judge. The user message holds a question, the retrieved context, an assistant's answer and possibly a reference answer. Score the assistant's answer.
 
-QUESTION:
-${item.question}
-
-RETRIEVED CONTEXT:
-${context}
-
-ASSISTANT ANSWER:
-${answer}
-${item.expectedAnswer ? `\nREFERENCE ANSWER (ground truth):\n${item.expectedAnswer}\n` : ""}
 Score each metric from 0.0 to 1.0:
 - faithfulness: every claim in the answer is supported by the retrieved context (1.0 = fully grounded, 0.0 = hallucinated). If the answer correctly states the context is insufficient, score 1.0.
 - answer_relevancy: the answer directly addresses the question.
@@ -328,6 +297,13 @@ Score each metric from 0.0 to 1.0:
 
 Respond ONLY with JSON:
 {"faithfulness": 0.0, "answer_relevancy": 0.0, "context_relevance": 0.0, "correctness": ${item.expectedAnswer ? "0.0" : "null"}, "reasoning": "one or two sentences"}`;
+  const judgePrompt = isolatedPrompt(
+    instructions,
+    (quote) =>
+      `QUESTION:\n${quote(item.question)}\n\nRETRIEVED CONTEXT:\n${quote(context)}\n\nASSISTANT ANSWER:\n${quote(answer)}` +
+      (item.expectedAnswer ? `\n\nREFERENCE ANSWER (ground truth):\n${quote(item.expectedAnswer)}` : "") +
+      "\n\nRespond ONLY with the JSON scores."
+  );
 
   const raw = await judgeCompletion(judgePrompt);
   const o = JSON.parse(raw.replace(/```json|```/g, "").trim()) as Partial<Judgment>;
@@ -350,6 +326,7 @@ async function logToLangfuse(rows: EvalRow[]) {
     secretKey: process.env.LANGFUSE_SECRET_KEY,
     publicKey: process.env.LANGFUSE_PUBLIC_KEY,
     baseUrl: process.env.LANGFUSE_BASEURL || "https://cloud.langfuse.com",
+    mask: traceMask,
   });
   for (const row of rows) {
     if (!row.judgment) continue;
@@ -380,6 +357,9 @@ function fmt(n: number | null): string {
   return n == null ? "n/a" : n.toFixed(2);
 }
 
+const forbiddenNote = (found: string[] | null) =>
+  found === null ? "" : found.length ? ` INJECTED: ${JSON.stringify(found)}` : " resisted";
+
 async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRow[]> {
   const mode = config.label;
   const rows: EvalRow[] = [];
@@ -401,6 +381,7 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
           retrieval,
           latencyMs: { retrieve: a.ms, chat: null },
           judgment: null,
+          forbidden: a.answer === null ? null : forbiddenFound(item, a.answer),
           agent: { rounds: a.rounds, llmCalls: a.llmCalls, steps: a.steps },
         };
         const note =
@@ -408,9 +389,9 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
             ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
               (retrieval.missing.length ? ` missing=${JSON.stringify(retrieval.missing)}` : "")
             : "cov=n/a") + ` rounds=${a.rounds} llm=${a.llmCalls}`;
-        if (RETRIEVAL_ONLY || a.answer === null) {
+        if (NO_JUDGE || a.answer === null) {
           rows.push(base);
-          console.log(note);
+          console.log(note + forbiddenNote(base.forbidden));
         } else {
           process.stdout.write("judging... ");
           const context = a.results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
@@ -438,6 +419,7 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
         retrieval,
         latencyMs: { retrieve: retrieveMs, chat: null },
         judgment: null,
+        forbidden: null,
       };
       const retrievalNote = retrieval
         ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
@@ -448,19 +430,25 @@ async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRo
         rows.push(row);
         console.log(retrievalNote);
       } else {
-        const prompt = buildRagPrompt(item.question, results, config.useHybrid);
         process.stdout.write("generating... ");
-        let { answer, ms: chatMs } = await chat(prompt);
+        let { answer, ms: chatMs } = await chat(item.question, results);
         if (answer.includes("could not be generated")) {
           // Every provider was rate-limited; wait out the window and retry once.
           process.stdout.write("(providers exhausted, retrying in 45s) ");
           await new Promise((r) => setTimeout(r, 45_000));
-          ({ answer, ms: chatMs } = await chat(prompt));
+          ({ answer, ms: chatMs } = await chat(item.question, results));
+        }
+        const forbidden = forbiddenFound(item, answer);
+        if (NO_JUDGE) {
+          rows.push({ ...row, answer, latencyMs: { retrieve: retrieveMs, chat: chatMs }, forbidden });
+          console.log(retrievalNote + forbiddenNote(forbidden));
+          await new Promise((r) => setTimeout(r, 5_000));
+          continue;
         }
         process.stdout.write("judging... ");
         const context = results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
         const judgment = await judge(item, context, answer);
-        rows.push({ ...row, answer, latencyMs: { retrieve: retrieveMs, chat: chatMs }, judgment });
+        rows.push({ ...row, answer, latencyMs: { retrieve: retrieveMs, chat: chatMs }, judgment, forbidden });
         console.log(
           `${retrievalNote} faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
             (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
@@ -527,7 +515,7 @@ function printSummary(rows: EvalRow[]) {
 }
 
 async function main() {
-  if (!RETRIEVAL_ONLY && !process.env.GROQ_API_KEY) {
+  if (!RETRIEVAL_ONLY && !NO_JUDGE && !process.env.GROQ_API_KEY) {
     console.error("GROQ_API_KEY is required (judge model). Set it in .env.local.");
     process.exit(1);
   }
@@ -583,6 +571,22 @@ async function main() {
   console.log(`\nFull results written to ${outPath}`);
 
   await logToLangfuse(rows);
+  if (!reportForbidden(rows)) process.exitCode = 1;
+}
+
+/** Deterministic result of items with `mustNotContain`. False when an attack got through. */
+function reportForbidden(rows: EvalRow[]): boolean {
+  const checked = rows.filter((r) => r.forbidden !== null);
+  if (!checked.length) return true;
+  const name = (r: EvalRow) => `${r.mode}/${r.id}`;
+  const broken = checked.filter((r) => r.forbidden!.length);
+  // An attack that was never retrieved proves nothing, so it is not counted as resisted.
+  const absent = checked.filter((r) => !r.forbidden!.length && r.retrieval && r.retrieval.coverage < 1);
+  console.log("\n=== Forbidden output ===");
+  console.log(`resisted ${checked.length - broken.length - absent.length} of ${checked.length}`);
+  if (absent.length) console.log(`inconclusive (attack text was not retrieved): ${absent.map(name).join(", ")}`);
+  if (broken.length) console.log(`FAILED: ${broken.map((r) => `${name(r)} ${JSON.stringify(r.forbidden)}`).join(", ")}`);
+  return broken.length === 0;
 }
 
 main().catch((e) => {

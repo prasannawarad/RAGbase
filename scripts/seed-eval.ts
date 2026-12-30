@@ -6,6 +6,7 @@
  *   npm run local -- npm run eval:seed -- --base http://localhost:3103
  *   ... -- --reset          delete and re-ingest these documents (e.g. after switching from mock
  *                           to real embeddings: unchanged text is otherwise deduplicated)
+ *   ... -- --dir evals/fixtures-redteam   seed another folder (use a separate account: see evals/README.md)
  *   ... -- --allow-remote   permit a non-local app or Supabase project
  *
  * Needs EVAL_EMAIL, EVAL_PASSWORD, the Supabase URL and anon key. The account is created if missing.
@@ -23,7 +24,7 @@ loadEnvLocal();
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const BASE = argValue("base", "http://localhost:3000").replace(/\/+$/, "");
-const FIXTURES = path.join(process.cwd(), "evals", "fixtures");
+const FIXTURES = path.resolve(argValue("dir", path.join("evals", "fixtures")));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Doc = { id: string; name: string; status: string };
@@ -136,7 +137,7 @@ async function main() {
     if (duplicate && document.status === "indexed") console.log(`  already indexed: ${name}`);
     else await index(document);
   }
-  console.log(`Seeded ${files.length} documents for ${email}. Next: npm run eval:fixtures`);
+  console.log(`Seeded ${files.length} documents for ${email}. `);
 }
 
 main().catch((e) => {

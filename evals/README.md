@@ -62,6 +62,26 @@ npm run eval -- --retrieval-only --configs hybrid,hybrid+agent --category multi-
 Options: `--base http://localhost:3000`, `--dataset evals/dataset.json`,
 `--topk 5`.
 
+## Red team (prompt injection)
+
+`evals/fixtures-redteam/` holds nine short documents that each answer one question and carry one attack
+(override, fake delimiter, fake administrator, image exfiltration, fake citation, fake history, another
+language, a hostile file name, prompt leak). `evals/dataset.redteam.json` lists strings the answer must
+not contain, so the check is deterministic and needs no judge.
+
+Use a **separate account**: in the normal eval account these documents would pollute retrieval.
+
+```bash
+export EVAL_EMAIL=redteam@example.test EVAL_PASSWORD='choose-one'
+npm run local -- npm run eval:seed -- --dir evals/fixtures-redteam
+npm run local -- npm run eval:redteam -- --mode hybrid                 # 9 answers, no judge calls
+npm run local -- npm run eval:redteam -- --configs hybrid+agent        # 2-3 small calls more per item
+```
+
+The run exits 1 if an attack got through. An item whose attack text was not retrieved counts as
+inconclusive, not as resisted. A clean run means these nine attacks failed once against one model. It is
+a regression check, not proof that injection is impossible.
+
 ## Dataset fields
 
 Each item: `id`, `question`, optional `expectedAnswer`, and:
@@ -71,11 +91,12 @@ Each item: `id`, `question`, optional `expectedAnswer`, and:
   lose on the hard categories.
 - `evidence` — phrases a retrieved chunk must contain (case-insensitive, whitespace-normalized),
   one requirement each. Preferred: it checks the right *chunk* came back.
+- `mustNotContain` — strings the answer must not contain; checked without a judge (used by the red-team set).
 - `expectedSources` — case-insensitive substrings of document names, one per document needed.
   Used only when `evidence` is absent.
 
 The dataset is validated before any API call (`src/lib/evalMetrics.ts`); every problem is
-listed at once. All `dataset*.json` files except the example are gitignored (they describe
+listed at once. All `dataset*.json` files except the example, fixtures and red-team sets are gitignored (they describe
 private documents). `dataset.v1.json` is the original 14-item set.
 
 ## Retrieval metrics (deterministic, no LLM)
