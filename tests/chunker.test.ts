@@ -134,6 +134,41 @@ describe("chunkText with very long runs that have no sentence break", () => {
     for (const c of fits(`x${"😀".repeat(4000)}`)) expect(c.text).not.toMatch(/\p{Surrogate}/u);
   });
 
+  describe("cuts inside a token only between whole characters as a reader sees them", () => {
+    const boundaries = (text: string) =>
+      new Set([...new Intl.Segmenter().segment(text)].map((s) => s.index).concat(text.length));
+
+    it.each([
+      ["family emoji (zero-width joiners)", "👨‍👩‍👧‍👦".repeat(1200)],
+      ["letters with combining marks", `x${"e\u0301".repeat(6000)}`],
+      ["flags (pairs of regional indicators)", `x${"🇵🇹".repeat(3000)}`],
+    ])("%s", (_name, token) => {
+      const allowed = boundaries(token);
+      let offset = 0;
+      for (const c of fits(token)) {
+        const start = token.indexOf(c.text, offset);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(allowed.has(start), `chunk starts inside a character at ${start}`).toBe(true);
+        expect(allowed.has(start + c.text.length), `chunk ends inside a character at ${start + c.text.length}`).toBe(true);
+        offset = start + c.text.length;
+      }
+    });
+
+    it("still fits the API limit when one 'character' is longer than a chunk", () => {
+      fits(`a${"\u0301".repeat(12_000)}`);
+    });
+
+    it("works where Intl.Segmenter does not exist", () => {
+      const Segmenter = Intl.Segmenter;
+      (Intl as { Segmenter?: unknown }).Segmenter = undefined;
+      try {
+        for (const c of fits(`x${"😀".repeat(4000)}`)) expect(c.text).not.toMatch(/\p{Surrogate}/u);
+      } finally {
+        (Intl as { Segmenter?: unknown }).Segmenter = Segmenter;
+      }
+    });
+  });
+
   it("handles a multi-megabyte token quickly", () => {
     const started = Date.now();
     fits("a".repeat(5_000_000));

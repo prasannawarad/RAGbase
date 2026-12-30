@@ -29,6 +29,25 @@ function splitSentences(text: string): string[] {
  */
 const MAX_SENTENCE_CHARS = 3500;
 
+/**
+ * Where to cut a token that has no whitespace: the last boundary at or before MAX_SENTENCE_CHARS that
+ * does not split what a reader sees as one character (ZWJ emoji, letter + combining mark, flag).
+ * Without Intl.Segmenter, or for a "character" longer than the window, only surrogate pairs are kept whole.
+ */
+function hardCut(text: string): number {
+  if (text.length <= MAX_SENTENCE_CHARS) return text.length;
+  if (typeof Intl.Segmenter === "function") {
+    // Segmenting just a window near the cut keeps this cheap on very long tokens. The window starts on a
+    // boundary of the token (position 0 of `text`) or far enough back to resynchronise.
+    const from = MAX_SENTENCE_CHARS - 200;
+    const around = new Intl.Segmenter().segment(text.slice(from, MAX_SENTENCE_CHARS + 200));
+    const start = around.containing(MAX_SENTENCE_CHARS - from)?.index ?? 0;
+    if (start > 0) return from + start;
+  }
+  const splitsPair = /[\uD800-\uDBFF]/.test(text[MAX_SENTENCE_CHARS - 1]!);
+  return MAX_SENTENCE_CHARS - (splitsPair ? 1 : 0);
+}
+
 /** Ordinary sentences pass through whole. An oversized run is wrapped at whitespace near `target`. */
 function wrapOversized(sentence: string, target: number): string[] {
   if (sentence.length <= MAX_SENTENCE_CHARS) return [sentence];
@@ -38,11 +57,8 @@ function wrapOversized(sentence: string, target: number): string[] {
     // Last whitespace within the target, else the first one after it.
     let cut = rest.slice(0, target + 1).search(/\s\S*$/);
     if (cut <= 0) cut = rest.slice(0, MAX_SENTENCE_CHARS + 1).search(/\s/);
-    // A single token too long to ingest has to be cut inside (but never between surrogate halves).
-    if (cut <= 0) {
-      cut = Math.min(rest.length, MAX_SENTENCE_CHARS);
-      if (/[\uD800-\uDBFF]/.test(rest[cut - 1]!)) cut--;
-    }
+    // A single token too long to ingest has to be cut inside.
+    if (cut <= 0) cut = hardCut(rest);
     pieces.push(rest.slice(0, cut));
     rest = rest.slice(cut).trimStart();
   }
