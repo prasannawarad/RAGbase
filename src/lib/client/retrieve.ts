@@ -33,7 +33,6 @@ export async function fetchRetrieve(params: {
       error?: string;
       results?: RetrievalResult[];
       degraded?: boolean;
-      embeddingSource?: "gemini" | "mock-fallback";
     }>(res);
     if (parseError || data === null) {
       const msg = res.ok ? "Invalid response from retrieve API" : `Retrieve failed (${res.status})`;

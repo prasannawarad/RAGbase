@@ -37,9 +37,9 @@ export default function DocumentRow({
             <span>{doc.chunks} chunks</span>
             {doc.status && doc.status !== "indexed" && (
               <>
-                    {doc.status === "failed" ? (
-                  <span className="chip chip-danger">
-                    failed{doc.error ? ` — ${doc.error}` : ""}{" "}
+                {doc.status === "failed" ? (
+                  <span className="chip chip-danger" style={{ minWidth: 0, borderRadius: 12 }}>
+                    <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>failed{doc.error ? ` — ${doc.error}` : ""}</span>
                     <button type="button" className="hov" style={{ textDecoration: "underline", fontWeight: 700 }} onClick={onRetry}>
                       Retry
                     </button>

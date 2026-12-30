@@ -120,6 +120,8 @@ export type SerializedError = {
   provider?: string;
   model?: string;
   operation?: string;
+  /** Why a database could not be reached: a value from UNREACHABLE, never free text. */
+  reason?: string;
   cause?: unknown;
   errors?: unknown[];
 };
@@ -174,22 +176,38 @@ function serializeProviderError(e: Record<string, unknown>, info: ProviderInfo):
  */
 const DATABASE = Symbol.for("ragbase.databaseError");
 
+/** Connection failures worth naming. The log gets one of these words, never the text it was found in. */
+const UNREACHABLE =
+  /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)\b/;
+
+/**
+ * supabase-js reports a request that never got an answer with an empty `code`, and leaves the cause only
+ * in its text. An error that has a code came from Postgres or PostgREST and needs no reason.
+ */
+function unreachableReason(error: unknown): string | undefined {
+  const { code, message, details } = (error ?? {}) as Record<string, unknown>;
+  if (code) return undefined;
+  const text = `${message ?? ""}\n${details ?? ""}`;
+  return UNREACHABLE.exec(text)?.[1] ?? (/^TimeoutError:/.test(text) ? "timeout" : /^AbortError:/.test(text) ? "aborted" : undefined);
+}
+
 /**
  * Build the error to throw for a failed database call. The message still reaches callers that
  * show it (ingest status, `devDetails`); only the log view is restricted.
  */
 export function databaseError(operation: string, cause: { code?: string; message?: string } | null, message: string): Error {
   const error = new Error(message, { cause });
-  Object.defineProperty(error, DATABASE, { value: { operation, code: cause?.code } });
+  Object.defineProperty(error, DATABASE, { value: { operation, code: cause?.code, reason: unreachableReason(cause) } });
   return error;
 }
 
-function serializeDatabaseError(code: unknown, operation?: string): SerializedError {
+function serializeDatabaseError(code: unknown, operation?: string, reason?: string): SerializedError {
   return {
     name: "DatabaseError",
     message: "database request failed",
     ...(typeof code === "string" && /^\w{1,32}$/.test(code) && { code }),
     ...(operation && { operation }),
+    ...(reason && { reason }),
   };
 }
 
@@ -204,10 +222,10 @@ export function serializeError(error: unknown, depth = 0, seen = new WeakSet<obj
   const e = error as Record<string, unknown>;
   const info = (error as { [PROVIDER]?: ProviderInfo })[PROVIDER];
   if (info) return serializeProviderError(e, info);
-  const db = (error as { [DATABASE]?: { operation: string; code?: string } })[DATABASE];
-  if (db) return serializeDatabaseError(db.code, db.operation);
+  const db = (error as { [DATABASE]?: { operation: string; code?: string; reason?: string } })[DATABASE];
+  if (db) return serializeDatabaseError(db.code, db.operation, db.reason);
   // A raw PostgREST error object, as supabase-js returns it.
-  if ("details" in e && "hint" in e) return serializeDatabaseError(e.code);
+  if ("details" in e && "hint" in e) return serializeDatabaseError(e.code, undefined, unreachableReason(e));
   const name = typeof e.name === "string" && e.name ? e.name : "Error";
   const rawMessage = typeof e.message === "string" ? e.message : "";
   const out: SerializedError = { name: scrubString(name, 80), message: scrubErrorMessage(name, rawMessage) };

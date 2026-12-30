@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { chunkScore, scoreTone } from "@/components/ui";
+import { useModalKeys } from "@/hooks/useModalKeys";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 /** Modal list of retrieved chunks: Esc closes, Tab is trapped, focus returns to the opener. Mounted only while open. */
@@ -19,8 +20,6 @@ export default function SourcesDrawer({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
   const lastFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     const openerEl = openerRef.current;
@@ -33,40 +32,7 @@ export default function SourcesDrawer({
     };
   }, [openerRef]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const root = dialogRef.current;
-      if (!root) return;
-      const focusables = Array.from(
-        root.querySelectorAll<HTMLElement>(
-          'button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((el) => !el.hasAttribute("disabled") && el.tabIndex !== -1);
-      if (focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey) {
-        if (!active || active === first || !root.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else {
-        if (!active || active === last || !root.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  useModalKeys(true, dialogRef, onClose);
 
   return (
     <>
@@ -147,7 +113,7 @@ export default function SourcesDrawer({
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="mono text-[11px] text-[var(--text)]">
+                        <div className="mono text-[11px] text-[var(--text)] [overflow-wrap:anywhere]">
                           [Source {i + 1}] · {c.documentName} · #{c.chunkIndex}
                         </div>
                       </div>

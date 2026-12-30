@@ -8,9 +8,10 @@ import type { DocSummariesState } from "@/hooks/useDocSummaries";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import { takeFiles } from "@/lib/client/files";
 
-export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRetry, onRemove, onClearAll }: {
+export default function DocumentsView({ docs, summaries, uploading, onFiles, onPaste, onRetry, onRemove, onClearAll }: {
   docs: DocumentsState;
   summaries: DocSummariesState;
+  uploading: boolean;
   onFiles: (files: File[]) => void;
   onPaste: () => void;
   onRetry: (id: string) => void;
@@ -31,7 +32,7 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={() => docFileInputRef.current?.click()} className="hov" style={S.btnPri}>+ Add</button>
+          <button onClick={() => docFileInputRef.current?.click()} disabled={uploading} className="hov" style={{ ...S.btnPri, opacity: uploading ? 0.4 : 1 }}>+ Add</button>
           <input ref={docFileInputRef} type="file" accept=".txt,.md,.csv,.pdf" multiple onChange={(e) => onFiles(takeFiles(e.target))} style={{ display: "none" }} />
           {docs.totalDocuments > 0 && (
             <button onClick={onClearAll} className="hov" style={S.btnDanger}>Clear All + DB</button>
@@ -50,8 +51,8 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
               Upload a PDF, TXT, MD or CSV, or paste text, to start asking questions.
             </p>
             <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
-              <button type="button" onClick={() => docFileInputRef.current?.click()} className="hov" style={S.btnPri}>Upload files</button>
-              <button type="button" onClick={onPaste} className="hov btn-ghost">Paste text</button>
+              <button type="button" onClick={() => docFileInputRef.current?.click()} disabled={uploading} className="hov" style={{ ...S.btnPri, opacity: uploading ? 0.4 : 1 }}>Upload files</button>
+              <button type="button" onClick={onPaste} disabled={uploading} className="hov btn-ghost" style={{ opacity: uploading ? 0.4 : 1 }}>Paste text</button>
             </div>
           </div>
         )

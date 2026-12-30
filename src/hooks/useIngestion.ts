@@ -10,6 +10,8 @@ import type { RetrievalSettings } from "@/hooks/useRetrievalSettings";
 
 const SUPPORTED_EXTENSIONS = ["txt", "md", "csv", "pdf"];
 
+export const UPLOAD_BUSY = "Another upload is still running. Wait for it to finish, then add more.";
+
 type SourceText = { name: string; text: string; pages?: number; fileType?: string };
 
 const toPatch = (p: IngestProgress) => ({ status: p.status, chunksDone: p.chunksDone, error: p.error ?? null });
@@ -33,13 +35,31 @@ export function useIngestion({
   const { refresh, patch, syncCount, totalDocuments } = docs;
   /** Documents this tab is already driving, so an upload, a retry and a resume never double up. */
   const drivingRef = useRef<Set<string>>(new Set());
+  /** An upload is running. Its document is listed before its text is fully staged, so nothing is resumed meanwhile. */
+  const uploadingRef = useRef(false);
+  /** From picking files until the panel closes. Unlike uploadingRef it also covers PDF extraction and the final second. */
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const updateBusy = (value: boolean) => setBusy((busyRef.current = value));
+  /** One upload at a time: a second one would replace the first one's progress and log. */
+  const begin = () => {
+    if (busyRef.current) {
+      onError(UPLOAD_BUSY);
+      return false;
+    }
+    updateBusy(true);
+    onError("");
+    return true;
+  };
 
   // Resume documents left unfinished (tab closed or reloaded mid-upload). Asks the server each time the list
   // is synced instead of scanning the loaded rows: an unfinished document can be on a page nobody has opened.
+  // Every upload ends with a refresh, so whatever is skipped while one runs is picked up right after it.
   useEffect(() => {
-    if (!syncCount) return;
+    if (!syncCount || uploadingRef.current) return;
     fetchUnfinishedDocuments()
       .then((unfinished) => {
+        if (uploadingRef.current) return;
         for (const { id } of unfinished) {
           if (drivingRef.current.has(id)) continue;
           drivingRef.current.add(id);
@@ -63,7 +83,14 @@ export function useIngestion({
 
   const addLog = (msg: string) => setLog((prev) => [...prev, { time: new Date().toLocaleTimeString(), msg }]);
 
-  const processDocuments = async (texts: SourceText[]) => {
+  /** `skipped` describes files left out of this upload; it stays visible whatever else goes wrong. */
+  const processDocuments = async (texts: SourceText[], skipped = "") => {
+    const finish = () => {
+      setProcessing(false);
+      updateBusy(false);
+    };
+    const report = (message: string) => onError([skipped, message].filter(Boolean).join(" "));
+    uploadingRef.current = true;
     setProcessing(true);
     setLog([]);
 
@@ -121,11 +148,12 @@ export function useIngestion({
       setProgress(92);
       setStep("Finalizing…");
       let list;
+      uploadingRef.current = false;
       try {
         list = await refresh();
       } catch (err) {
-        onError(`Upload finished, but the document list could not be refreshed: ${errorToMessage(err)}. Reload the page to see it.`);
-        setProcessing(false);
+        report(`Upload finished, but the document list could not be refreshed: ${errorToMessage(err)}. Reload the page to see it.`);
+        finish();
         return;
       }
       addLog(`Saved to Supabase — ${created} document(s), ${processedChunks} chunks`);
@@ -135,7 +163,7 @@ export function useIngestion({
 
       setTimeout(() => {
         onComplete();
-        setProcessing(false);
+        finish();
         setStep("");
         setProgress(0);
       }, 1000);
@@ -143,22 +171,24 @@ export function useIngestion({
       console.error(err);
       const message = errorToMessage(err);
       addLog(`ERROR: ${message}`);
-      onError("Processing failed: " + message);
-      setProcessing(false);
+      report("Processing failed: " + message);
+      finish();
+      uploadingRef.current = false;
       // Show what did get stored, including the failed document and its Retry button.
       refresh().catch((e) => console.error("[API /api/documents] refresh after failed upload", e));
     }
   };
 
   const uploadFiles = async (files: File[]) => {
-    if (!files.length) return;
-    onError(""); // not in processDocuments: that would wipe the messages about files skipped below
+    if (!files.length || !begin()) return;
+    const unsupported: string[] = [];
+    const unreadable: string[] = [];
     const texts: SourceText[] = [];
     for (const file of files) {
       const ext = (file.name.split(".").pop() ?? "").toLowerCase();
       if (!SUPPORTED_EXTENSIONS.includes(ext)) {
         // The picker's `accept` is only a hint, and drops bypass it: never fail silently.
-        onError(`"${file.name}" isn't supported. Use PDF, TXT, MD or CSV.`);
+        unsupported.push(`"${file.name}"`);
         continue;
       }
       if (ext === "pdf") {
@@ -168,21 +198,31 @@ export function useIngestion({
           if (!text.trim()) throw new Error("No extractable text found in PDF");
           texts.push({ name: file.name, text, pages, fileType: "pdf" });
         } catch (err: unknown) {
-          onError(`PDF extraction failed for "${file.name}": ${errorToMessage(err)}`);
+          unreadable.push(`PDF extraction failed for "${file.name}": ${errorToMessage(err)}.`.replace(/\.\.$/, "."));
         }
       } else {
-        texts.push({ name: file.name, text: await file.text(), fileType: ext });
+        try {
+          texts.push({ name: file.name, text: await file.text(), fileType: ext });
+        } catch (err: unknown) {
+          unreadable.push(`Could not read "${file.name}": ${errorToMessage(err)}`);
+        }
       }
     }
-    if (texts.length) void processDocuments(texts);
+    const skipped = [
+      unsupported.length && `${unsupported.join(", ")} ${unsupported.length > 1 ? "aren't" : "isn't"} supported. Use PDF, TXT, MD or CSV.`,
+      ...unreadable,
+    ].filter(Boolean).join(" ");
+    if (skipped) onError(skipped);
+    if (texts.length) void processDocuments(texts, skipped);
+    else updateBusy(false);
   };
 
   const submitText = (name: string, text: string) => {
-    onError("");
+    if (!begin()) return;
     void processDocuments([{ name: name || `Pasted Doc ${totalDocuments + 1}`, text, fileType: "text" }]);
   };
 
-  return { processing, step, progress, log, retry, uploadFiles, submitText };
+  return { busy, processing, step, progress, log, retry, uploadFiles, submitText };
 }
 
 export type IngestionState = ReturnType<typeof useIngestion>;

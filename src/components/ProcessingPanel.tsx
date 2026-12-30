@@ -7,7 +7,7 @@ export default function ProcessingPanel({ ingestion: { step, progress, log } }: 
       <div style={{ maxWidth: 500, margin: "0 auto", textAlign: "center" }}>
         <div style={{ ...S.logoGem, width: 52, height: 52, fontSize: 24, margin: "0 auto 18px", animation: "glow 2s ease infinite" }}>R</div>
         <h3 style={{ fontSize: 16, fontWeight: 700, color: "var(--text-bright)", marginBottom: 6 }}>Processing Pipeline</h3>
-        <p style={{ fontSize: 13, color: "var(--primary)", fontFamily: "var(--font-mono), ui-monospace, monospace", marginBottom: 16 }}>{step}</p>
+        <p style={{ fontSize: 13, color: "var(--primary)", fontFamily: "var(--font-mono), ui-monospace, monospace", marginBottom: 16, overflowWrap: "anywhere" }}>{step}</p>
         <div style={S.progressTrack}>
           <div style={{ ...S.progressFill, width: `${progress}%` }} />
         </div>

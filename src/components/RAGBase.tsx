@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Dialog from "@/components/Dialog";
 import PasteDialog from "@/components/PasteDialog";
 import ProcessingPanel from "@/components/ProcessingPanel";
@@ -17,7 +17,7 @@ import { useChat } from "@/hooks/useChat";
 import { useChunkInspector } from "@/hooks/useChunkInspector";
 import { useDocSummaries } from "@/hooks/useDocSummaries";
 import { useDocuments } from "@/hooks/useDocuments";
-import { useIngestion } from "@/hooks/useIngestion";
+import { UPLOAD_BUSY, useIngestion } from "@/hooks/useIngestion";
 import { useRetrievalSettings } from "@/hooks/useRetrievalSettings";
 import { VIEWS, type View } from "@/lib/client/views";
 import type { RetrievalResult } from "@/lib/retrievalResult";
@@ -34,7 +34,15 @@ export default function RAGBase() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
-  const openChat = useCallback(() => setView(VIEWS.CHAT), []);
+  /** The user picked a view since the app (or the current upload) started: don't pull them to Chat when it finishes. */
+  const navigated = useRef(false);
+  const navigate = (next: View) => {
+    navigated.current = true;
+    setView(next);
+  };
+  const openChat = useCallback(() => {
+    if (!navigated.current) setView(VIEWS.CHAT);
+  }, []);
 
   const settings = useRetrievalSettings();
   const { useHybridSearch } = settings;
@@ -56,23 +64,41 @@ export default function RAGBase() {
 
   const openChunk = (chunk: RetrievalResult) => {
     inspector.jumpTo(chunk);
-    setView(VIEWS.CHUNKS);
+    navigate(VIEWS.CHUNKS);
   };
 
-  const uploadFiles = (files: File[]) => void ingestion.uploadFiles(files);
-  const openPaste = () => setPasteOpen(true);
+  const uploadFiles = (files: File[]) => {
+    if (!ingestion.busy) navigated.current = false;
+    void ingestion.uploadFiles(files);
+  };
+  const openPaste = () => (ingestion.busy ? setError(UPLOAD_BUSY) : setPasteOpen(true)); // before any text is typed
   const askClearAll = () => setConfirmClearOpen(true);
+
+  // Deleting removes the button that had focus. Move it to the content, or keyboard users restart at the page top.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const deleting = useRef(false);
+  useEffect(() => {
+    if (!deleting.current || document.activeElement !== document.body) return;
+    deleting.current = false;
+    contentRef.current?.focus({ preventScroll: true });
+  }, [docs.documents, view]);
 
   const removeDocument = async () => {
     if (!removing) return;
     const { id } = removing;
     setRemoving(null);
+    deleting.current = true;
     if (await docs.remove(id)) inspector.forgetDocument(id);
+    else deleting.current = false;
   };
 
   const clearAll = async () => {
     setConfirmClearOpen(false);
-    if (!(await docs.removeAll())) return;
+    deleting.current = true;
+    if (!(await docs.removeAll())) {
+      deleting.current = false;
+      return;
+    }
     chat.reset();
     summaries.reset();
     inspector.reset();
@@ -106,7 +132,7 @@ export default function RAGBase() {
           queryCount={chat.queryLog.length}
           view={view}
           onNavigate={(next) => {
-            setView(next);
+            navigate(next);
             setSidebarOpen(false);
           }}
         />
@@ -131,21 +157,23 @@ export default function RAGBase() {
         <div className="border-b border-[var(--border)]" />
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
-            {/* Chat keeps the panel at viewport height (messages scroll inside it); every other view must let the
-                panel grow with its content, or the opaque surface ends while content keeps going. */}
+            {/* shrink-0: the panel must grow with its content, or the opaque surface ends while content keeps going. */}
             <div
-              className={`
-                flex min-h-full flex-col rounded-none border border-[var(--border)] bg-[var(--surface)]
+              className="
+                flex min-h-full shrink-0 flex-col rounded-none border border-[var(--border)] bg-[var(--surface)]
                 [box-shadow:var(--shadow)]
                 md:rounded-xl
-                ${view === VIEWS.CHAT ? "" : "shrink-0"}
-              `}
+              "
             >
-              <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col space-y-6 break-words px-4 pt-6 pb-6 sm:px-6 lg:px-8">
+              <div
+                ref={contentRef}
+                tabIndex={-1}
+                className="mx-auto flex w-full max-w-4xl flex-1 flex-col space-y-6 break-words px-4 pt-6 pb-6 outline-none sm:px-6 lg:px-8"
+              >
                 {error && (
                   <div className="break-words" style={S.errorBar}>
                     <span>⚠️</span>
-                    <span style={{ flex: 1 }}>{error}</span>
+                    <span role="alert" style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{error}</span>
                     <button onClick={() => setError("")} style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer" }}>✕</button>
                   </div>
                 )}
@@ -168,6 +196,7 @@ export default function RAGBase() {
                   <DocumentsView
                     docs={docs}
                     summaries={summaries}
+                    uploading={ingestion.busy}
                     onFiles={uploadFiles}
                     onPaste={openPaste}
                     onRetry={ingestion.retry}
@@ -204,6 +233,7 @@ export default function RAGBase() {
         <PasteDialog
           onSubmit={(name, text) => {
             setPasteOpen(false);
+            navigated.current = false;
             ingestion.submitText(name, text);
           }}
           onClose={() => setPasteOpen(false)}

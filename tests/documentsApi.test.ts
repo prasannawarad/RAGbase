@@ -135,6 +135,10 @@ describe("GET /api/documents", () => {
   it.each([
     "limit=0", "limit=101", "limit=abc", "limit=", "limit=1.5", "status=failed", "cursor=", "cursor=garbage",
     `cursor=2026-07-01_${uuid(1)}`,
+    // Valid ISO dates that Postgres refuses: these used to be a 500.
+    `cursor=0000-01-01T00:00:00Z_${uuid(1)}`,
+    `cursor=2026-07-01T10:00:00%2B16:00_${uuid(1)}`,
+    `cursor=2026-07-01T10:00:00-23:59_${uuid(1)}`,
     "cursor=2026-07-01T10:00:00Z_not-a-uuid",
     `cursor=2026-07-01T10:00:00Z_${uuid(1)}_x`,
     `cursor=${encodeURIComponent(`2026-07-01T10:00:00Z",id.neq.0,and(x.eq."_${uuid(1)}`)}`,

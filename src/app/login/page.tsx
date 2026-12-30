@@ -1,12 +1,14 @@
 "use client";
 
 import ThemeToggle from "@/components/ThemeToggle";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { continueAsGuest } from "@/app/login/guest";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 
 type Mode = "signin" | "signup";
+
+const SLOW_GUEST = "Creating your guest workspace is taking longer than usual. Still trying…";
 
 const field =
   "w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--text-bright)] outline-none transition focus:border-[var(--focus-ring)]";
@@ -19,8 +21,12 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // `busy` disables the buttons only after a render; two clicks before that would create two guests.
+  const inFlight = useRef(false);
 
   async function run(action: () => Promise<{ error: { message: string } | null }>, onDone?: () => void) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -34,6 +40,8 @@ export default function LoginPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
+      inFlight.current = false;
+      setNotice((n) => (n === SLOW_GUEST ? null : n));
       setBusy(false);
     }
   }
@@ -134,7 +142,7 @@ export default function LoginPage() {
 
         <button
           type="button"
-          onClick={() => void run(() => continueAsGuest(getSupabaseBrowser()))}
+          onClick={() => void run(() => continueAsGuest(getSupabaseBrowser(), () => setNotice(SLOW_GUEST)))}
           disabled={busy}
           className="w-full rounded-xl border border-[var(--border)] px-4 py-2.5 text-sm text-[var(--text-bright)] transition hover:bg-[var(--panel-hover)] disabled:opacity-50"
         >

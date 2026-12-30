@@ -88,13 +88,18 @@ export function useDocuments({
 
   const loadMore = useCallback(
     async (limit?: number) => {
-      const cursor = listRef.current.nextCursor;
-      if (!cursor) return;
+      if (!listRef.current.nextCursor) return;
       setLoadingMore(true);
       setMoreError(null);
       try {
-        const page = await fetchDocumentPage({ cursor, limit });
-        update((l) => appendPage(l, cursor, page));
+        // If the list changed meanwhile (a delete), the page no longer joins up with it: ask again from its new end.
+        for (let cursor: string | null; (cursor = listRef.current.nextCursor); ) {
+          const page = await fetchDocumentPage({ cursor, limit });
+          if (listRef.current.nextCursor !== cursor) continue;
+          const from = cursor;
+          update((l) => appendPage(l, from, page));
+          break;
+        }
       } catch (e) {
         console.error("[API /api/documents] next page", e);
         setMoreError(errorToMessage(e));

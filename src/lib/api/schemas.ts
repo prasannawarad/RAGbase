@@ -100,9 +100,12 @@ export const documentIdParamSchema = z.object({ id: uuid });
  * boundary stays put while documents are added or removed. Both parts are strictly validated because
  * they go into a PostgREST filter string. The timestamp stays text: a JS Date would drop microseconds.
  */
+/** Postgres has no year 0000 and refuses offsets of 16 hours or more; ISO validation alone allows both. */
+const POSTGRES_TIMESTAMP = /^(?!0000).*(Z|[+-](0\d|1[0-5]):[0-5]\d)$/;
+
 const documentCursor = z.string().max(100).refine((value) => {
   const [uploadedAt, id, ...rest] = value.split("_");
-  return !rest.length && z.string().datetime({ offset: true }).safeParse(uploadedAt).success && uuid.safeParse(id).success;
+  return !rest.length && z.string().regex(POSTGRES_TIMESTAMP).datetime({ offset: true }).safeParse(uploadedAt).success && uuid.safeParse(id).success;
 }, "Malformed cursor");
 
 /** `+00:00` becomes `Z`: a raw `+` in a query string decodes to a space. */
