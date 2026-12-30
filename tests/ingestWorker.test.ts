@@ -5,8 +5,13 @@ import {
   type DocRow,
   type IngestStore,
   type StagedChunk,
+  INTERRUPTED_ERROR,
+  STAGING_GRACE_MS,
+  UNREPAIRABLE_ERROR,
+  visibleStatus,
 } from "@/lib/ingestWorker";
-import { contentHash } from "@/lib/ingestStore";
+import { chunkText } from "@/lib/chunker";
+import { contentHash, joinChunks, splitRawText } from "@/lib/ingestStore";
 
 /** In-memory IngestStore that mimics the database semantics the worker relies on. */
 function fakeStore(initial: Partial<DocRow> & { chunks?: string[] }) {
@@ -18,6 +23,7 @@ function fakeStore(initial: Partial<DocRow> & { chunks?: string[] }) {
     chunk_count: texts.length,
     chunks_done: 0,
     error: null,
+    updated_at: new Date().toISOString(),
     ...initial,
   };
   const staged: (StagedChunk & { claimed: boolean })[] = texts.map((content, i) => ({
@@ -29,6 +35,8 @@ function fakeStore(initial: Partial<DocRow> & { chunks?: string[] }) {
   }));
   const written = new Map<number, ChunkWrite>();
   const calls = { claim: 0, release: 0, reset: 0 };
+  /** false = the stored text cannot be split back into the same chunks. */
+  const text = { usable: true };
 
   const store: IngestStore = {
     getDocument: async (id) => (id === doc.id ? { ...doc } : null),
@@ -58,11 +66,20 @@ function fakeStore(initial: Partial<DocRow> & { chunks?: string[] }) {
     },
     countStaged: async () => staged.length,
     countChunks: async () => written.size,
-    updateDocument: async (_id, patch) => {
-      Object.assign(doc, patch);
+    updateDocument: async (_id, patch, opts) => {
+      if (opts?.unlessIndexed && doc.status === "indexed") return;
+      Object.assign(doc, patch, { updated_at: new Date().toISOString() });
+    },
+    restageMissing: async () => {
+      const present = new Set([...written.keys(), ...staged.map((r) => r.chunk_index)]);
+      if (present.size < texts.length && !text.usable) return false;
+      texts.forEach((content, i) => {
+        if (!present.has(i)) staged.push({ id: `r${i}`, chunk_index: i, content, attempts: 0, claimed: false });
+      });
+      return true;
     },
   };
-  return { store, doc, staged, written, calls };
+  return { store, doc, staged, written, calls, text };
 }
 
 const okEmbed = vi.fn(async (texts: string[]) => texts.map(() => [0.1, 0.2]));
@@ -89,7 +106,8 @@ describe("processDocument", () => {
   });
 
   it("is a no-op for an already indexed document", async () => {
-    const { store } = fakeStore({ status: "indexed", chunks_done: 5 });
+    const { store, written } = fakeStore({ status: "indexed", chunks_done: 5 });
+    for (let i = 0; i < 5; i++) written.set(i, { chunk_index: i, content: "x", embedding: [1] });
     const r = await processDocument(store, "doc1", { embed: okEmbed });
     expect(r).toMatchObject({ status: "indexed", chunksDone: 5 });
     expect(okEmbed).not.toHaveBeenCalled();
@@ -179,11 +197,110 @@ describe("processDocument", () => {
   });
 });
 
+describe("never indexed with chunks missing", () => {
+  const minutesAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it("called before anything is staged: waits, then finishes once the chunks arrive", async () => {
+    const { store, doc, staged } = fakeStore({});
+    const upload = staged.splice(0);
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "processing", chunksDone: 0 });
+    expect(doc.status).toBe("processing");
+    staged.push(...upload);
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "indexed", chunksDone: 5 });
+  });
+
+  it("catches up with a half-staged upload: embeds what is there and waits for the rest", async () => {
+    const { store, doc, staged } = fakeStore({});
+    const rest = staged.splice(2);
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "processing", chunksDone: 2 });
+    expect(doc.status).toBe("processing");
+    staged.push(...rest);
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "indexed", chunksDone: 5 });
+  });
+
+  it.each([0, 2])("staging that died after %i chunks ends as failed, and Retry finishes it", async (saved) => {
+    const { store, doc, staged, written } = fakeStore({});
+    staged.splice(saved);
+    await processDocument(store, "doc1", { embed: okEmbed }); // embeds what was saved
+    doc.updated_at = minutesAgo(STAGING_GRACE_MS + 1000);
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "failed", error: INTERRUPTED_ERROR });
+    expect(doc).toMatchObject({ status: "failed", error: INTERRUPTED_ERROR, chunks_done: saved });
+
+    okEmbed.mockClear();
+    expect(await processDocument(store, "doc1", { embed: okEmbed, retry: true })).toMatchObject({ status: "indexed", chunksDone: 5 });
+    expect([...written.values()].sort((a, b) => a.chunk_index - b.chunk_index).map((c) => c.content)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(okEmbed.mock.calls.flatMap((c) => c[0])).toHaveLength(5 - saved); // stored chunks are not paid for twice
+  });
+
+  it("does not fail an old upload while another worker still holds rows", async () => {
+    const { store, staged } = fakeStore({ status: "processing", updated_at: minutesAgo(STAGING_GRACE_MS * 2) });
+    staged.forEach((s) => (s.claimed = true));
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "processing" });
+  });
+
+  it("says to upload again when the missing text cannot be rebuilt", async () => {
+    const { store, doc, staged, text } = fakeStore({ status: "failed", error: INTERRUPTED_ERROR });
+    staged.splice(2);
+    text.usable = false;
+    const r = await processDocument(store, "doc1", { embed: okEmbed, retry: true });
+    expect(r).toMatchObject({ status: "failed", error: UNREPAIRABLE_ERROR });
+    expect(doc).toMatchObject({ status: "failed", error: UNREPAIRABLE_ERROR });
+    expect(okEmbed).not.toHaveBeenCalled(); // no quota spent on a document that cannot be finished
+  });
+
+  it("a document wrongly indexed before this rule is reported as failed, and Retry finishes it", async () => {
+    const { store, doc } = fakeStore({ status: "indexed" }); // rows still staged, no vectors
+    expect(await processDocument(store, "doc1", { embed: okEmbed })).toMatchObject({ status: "failed", chunksDone: 0, error: INTERRUPTED_ERROR });
+    expect(okEmbed).not.toHaveBeenCalled();
+    expect(await processDocument(store, "doc1", { embed: okEmbed, retry: true })).toMatchObject({ status: "indexed", chunksDone: 5 });
+    expect(doc).toMatchObject({ status: "indexed", chunks_done: 5 });
+  });
+
+  it("two workers at once: one finishes, the slower one cannot undo it", async () => {
+    const { store, doc, staged } = fakeStore({ chunks: Array.from({ length: 20 }, (_, i) => `t${i}`) });
+    const results = await Promise.all([1, 2].map(() => processDocument(store, "doc1", { embed: okEmbed, batchSize: 3 })));
+    expect(results.some((r) => r?.status === "indexed")).toBe(true);
+    expect(staged).toHaveLength(0);
+    // A worker whose lease expired fails late, after the document was finished.
+    const late = { ...store, getDocument: async () => ({ ...doc, status: "processing" as const }), claimBatch: async () => [{ id: "x", chunk_index: 0, content: "t0", attempts: 3 }] };
+    await processDocument(late, "doc1", { embed: async () => Promise.reject(new Error("late")) });
+    expect(doc).toMatchObject({ status: "indexed", chunks_done: 20, error: null });
+  });
+});
+
+describe("visibleStatus", () => {
+  const row = { status: "indexed", chunk_count: 5, chunks_done: 5, error: null };
+  it.each([
+    [row, "indexed", null],
+    [{ ...row, chunks_done: 0 }, "failed", INTERRUPTED_ERROR],
+    [{ ...row, chunks_done: 4 }, "failed", INTERRUPTED_ERROR],
+    [{ ...row, status: "processing", chunks_done: 2 }, "processing", null],
+    [{ ...row, status: "failed", chunks_done: 2, error: "quota" }, "failed", "quota"],
+    [{ status: null, chunk_count: null, chunks_done: null, error: null }, "indexed", null],
+  ])("%j -> %s", (input, status, error) => {
+    expect(visibleStatus(input)).toEqual({ status, error });
+  });
+});
+
 describe("contentHash", () => {
   it("is stable for the same chunks and differs when text or order changes", () => {
     expect(contentHash(["a", "b"])).toBe(contentHash(["a", "b"]));
     expect(contentHash(["a", "b"])).not.toBe(contentHash(["b", "a"]));
     expect(contentHash(["a", "b"])).not.toBe(contentHash(["a", "c"]));
     expect(contentHash(["a"])).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("splitRawText", () => {
+  it("gives back exactly the chunks the app's chunker made, blank lines in the source included", () => {
+    const source = Array.from({ length: 40 }, (_, i) => `Paragraph ${i}. It has two sentences.\r\n\r\n\n\t\n- item ${i}`).join("\n\n\n");
+    const chunks = chunkText(source, { chunkSize: 200, overlap: 80 }).map((c) => c.text);
+    expect(chunks.length).toBeGreaterThan(5);
+    expect(splitRawText(joinChunks(chunks), chunks.length)).toEqual(chunks);
+  });
+
+  it("refuses when a chunk contains the separator, or there is no text", () => {
+    expect(splitRawText(joinChunks(["a\n\nb", "c"]), 2)).toBeNull();
+    expect(splitRawText(null, 2)).toBeNull();
   });
 });

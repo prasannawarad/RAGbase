@@ -1,5 +1,6 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { encodeDocumentCursor, LIMITS, type DocumentsQuery } from "@/lib/api/schemas";
+import { visibleStatus } from "@/lib/ingestWorker";
 import { databaseError } from "@/lib/logger";
 import { tokenize } from "@/lib/tokenizer";
 import type { VectorDoc } from "@/lib/vectorStore";
@@ -46,9 +47,8 @@ function toMeta(row: MetaRow) {
     avgChunkSize: row.avg_chunk_size ?? 0,
     pages: row.pages,
     fileType: row.file_type ?? "text",
-    status: row.status ?? "indexed",
+    ...visibleStatus(row),
     chunksDone: row.chunks_done ?? 0,
-    error: row.error,
     uploadedAt: new Date(row.uploaded_at).toLocaleString(),
   };
 }
