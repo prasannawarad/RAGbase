@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { withAuthTimeout } from "@/lib/security/authTimeout";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
 import { buildCsp, createNonce } from "@/lib/security/csp";
 import { normalizeSupabaseUrl } from "@/lib/supabase/url";
@@ -21,31 +22,6 @@ const PUBLIC_PREFIXES = ["/login", "/auth/"];
 
 /** Needs no session, and must answer even when Supabase does not. */
 const HEALTH_PATH = "/api/health";
-
-/** Upper bound on the session check, including the library's own refresh retries (up to 30 s). */
-const SESSION_TIMEOUT_MS = 3_000;
-
-/**
- * The value, or null if it takes too long or throws. Callers treat null as "not signed in".
- * The lost promise keeps running, but whatever it writes later cannot reach a response already sent.
- */
-async function withinTimeout<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => {
-      console.error(`[middleware] session check exceeded ${ms} ms; continuing as signed out`);
-      resolve(null);
-    }, ms);
-  });
-  try {
-    return await Promise.race([work, timeout]);
-  } catch (error) {
-    console.error("[middleware] session check failed; continuing as signed out:", error);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 type CookieToSet = Parameters<NextResponse["cookies"]["set"]>;
 
@@ -103,9 +79,12 @@ export async function middleware(request: NextRequest) {
   });
 
   // Do not run code between createServerClient and getUser() — it refreshes the cookies.
-  // On a timeout pages go to /login (never treated as signed in) and /api/* passes through to requireUser().
+  // On a timeout or a throw, pages go to /login (never treated as signed in) and /api/* passes through to requireUser().
   // The session cookies are left alone, so the user is back in as soon as Supabase answers.
-  const result = await withinTimeout(supabase.auth.getUser(), SESSION_TIMEOUT_MS);
+  const result = await withAuthTimeout(supabase.auth.getUser()).catch((error) => {
+    console.error("[middleware] session check failed; continuing as signed out:", error);
+    return null;
+  });
   const user = result?.data.user ?? null;
 
   const isApi = pathname.startsWith("/api/");
