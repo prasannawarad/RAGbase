@@ -31,6 +31,8 @@ export type FinalMessage = {
   keyEntities: string[];
   followUps: string[];
   retrievedChunks: RetrievalResult[];
+  /** The stream broke off after some text: the answer may be incomplete. */
+  interrupted?: boolean;
   searchMode: SearchMode;
   timestamp: string;
   agentSteps?: string[];

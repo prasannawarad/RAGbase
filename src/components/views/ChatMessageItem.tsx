@@ -1,4 +1,4 @@
-import { AgentTrace, CitedText, ConfBadge, SearchModeBadge } from "@/components/ui";
+import { AgentTrace, CitedText, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
 import type { ChatMessage } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
@@ -61,6 +61,11 @@ export default function ChatMessageItem({ msg, onShowSources, onFollowUp }: {
               }}
             />
           </p>
+          {msg.interrupted && (
+            <div style={{ marginBottom: 10 }}>
+              <WarnNotice>The answer was interrupted and may be incomplete.</WarnNotice>
+            </div>
+          )}
           {msg.retrievedChunks.length > 0 && (
             <div style={{ marginBottom: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button

@@ -71,6 +71,7 @@ export function useChat({
     try {
       let results: RetrievalResult[];
       let fullRaw: string;
+      let interrupted: boolean;
       let agentSteps: string[] | undefined;
 
       if (useAgent) {
@@ -96,7 +97,7 @@ export function useChat({
           }
         );
         results = r.context;
-        fullRaw = r.raw;
+        ({ raw: fullRaw, interrupted } = r);
       } else {
         const retrieved = await fetchRetrieve({
           query: question,
@@ -115,7 +116,7 @@ export function useChat({
         setSources(results);
         const prompt = buildRagPrompt(question, results, history, useHybridSearch);
         startStream();
-        fullRaw = await consumeRagChatResponse(prompt, (streamText) => patchStream({ streamText }));
+        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(prompt, (streamText) => patchStream({ streamText })));
       }
 
       const { answer, metadata } = parseStreamedResponse(fullRaw);
@@ -133,6 +134,7 @@ export function useChat({
         searchMode,
         timestamp: new Date().toLocaleTimeString(),
         ...(agentSteps ? { agentSteps } : {}),
+        ...(interrupted ? { interrupted } : {}),
       };
       setMessages((prev) => prev.map((m) => (m.role === "assistant" && m.id === streamId ? finalEntry : m)));
       setQueryLog((prev) => [
