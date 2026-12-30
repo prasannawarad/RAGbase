@@ -5,13 +5,13 @@
 export const AUTH_TIMEOUT_MS = 3_000;
 
 /**
- * Settles like `work`, or rejects after AUTH_TIMEOUT_MS. Callers must treat a rejection as "not verified",
+ * Settles like `work`, or rejects after `ms`. Callers must treat a rejection as "not verified",
  * never as signed in. `work` itself is not cancelled; its late result is ignored.
  */
-export async function withAuthTimeout<T>(work: Promise<T>): Promise<T> {
+export async function withAuthTimeout<T>(work: Promise<T>, ms = AUTH_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Auth check exceeded ${AUTH_TIMEOUT_MS} ms`)), AUTH_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error(`Auth check exceeded ${ms} ms`)), ms);
   });
   try {
     return await Promise.race([work, timeout]);

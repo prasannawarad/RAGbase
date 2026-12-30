@@ -13,3 +13,13 @@ export const SESSION_COOKIE_OPTIONS: CookieOptionsWithName = {
   secure: process.env.NODE_ENV === "production",
   httpOnly: false,
 };
+
+/** The session itself, whole or chunked (`sb-<ref>-auth-token`, `sb-<ref>-auth-token.0`, …). */
+export function isSessionCookie(name: string): boolean {
+  return /^sb-.+-auth-token(\.\d+)?$/.test(name);
+}
+
+/** Everything Supabase Auth stores, including the sign-in helpers (`…-code-verifier`). */
+export function isAuthCookie(name: string): boolean {
+  return /^sb-.+-auth-token/.test(name);
+}

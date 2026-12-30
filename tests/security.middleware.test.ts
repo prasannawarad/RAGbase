@@ -95,7 +95,7 @@ describe("middleware: refreshed session cookies survive every return path", () =
 });
 
 describe("middleware: Supabase does not answer", () => {
-  const cookie = { cookie: "sb-token=valid" };
+  const cookie = { cookie: "sb-ref-auth-token=valid" };
 
   beforeEach(() => {
     fake.user = { id: "u" };
@@ -130,13 +130,13 @@ describe("middleware: Supabase does not answer", () => {
   it("passes /api/* through with its cookies, so requireUser() decides", async () => {
     const res = await runUntilTimeout("/api/documents");
     expect(res.status).toBe(200);
-    expect(res.headers.get("x-middleware-request-cookie")).toBe("sb-token=valid");
+    expect(res.headers.get("x-middleware-request-cookie")).toBe("sb-ref-auth-token=valid");
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
-  it("sends pages to /login without clearing the session cookies", async () => {
+  it("serves the app shell without clearing the session cookies", async () => {
     const res = await runUntilTimeout("/");
-    expect(res.headers.get("location")).toBe("https://app.example/login");
+    expect(res.headers.get("location")).toBeNull();
     expect(res.headers.getSetCookie()).toEqual([]);
     expect(res.headers.get("content-security-policy")).toContain("'nonce-");
   });
@@ -151,10 +151,10 @@ describe("middleware: Supabase does not answer", () => {
     expect(res.cookies.get("sb-token")?.value).toBe("new");
   });
 
-  it("treats a throwing check as signed out", async () => {
+  it("serves the app shell when the check throws", async () => {
     fake.failure = "throw";
     const res = await run("/", { headers: cookie });
-    expect(res.headers.get("location")).toBe("https://app.example/login");
+    expect(res.headers.get("location")).toBeNull();
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 });

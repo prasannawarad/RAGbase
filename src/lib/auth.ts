@@ -1,8 +1,10 @@
 import "server-only";
 
-import { NextResponse } from "next/server";
-import { createClient, type AuthError, type SupabaseClient, type User } from "@supabase/supabase-js";
+import type { NextResponse } from "next/server";
+import { createClient, type SupabaseClient, type User } from "@supabase/supabase-js";
 import { apiError } from "@/lib/api/http";
+import { logger } from "@/lib/logger";
+import { isRefusal } from "@/lib/security/authFailure";
 import { withAuthTimeout } from "@/lib/security/authTimeout";
 import { getSupabaseAnonKey, getSupabaseProjectUrl, isSupabaseAuthConfigured } from "@/lib/supabase/env";
 import { createRequestClient } from "@/lib/supabase/request";
@@ -21,19 +23,11 @@ function bearerToken(req: Request): string | null {
   return match ? match[1]!.trim() : null;
 }
 
-/**
- * True when the auth server looked at the credentials and refused them (or there were none). Anything else
- * (network failure, 5xx, 429, unreadable reply) says nothing about the user, so it must not read as "signed out".
- */
-function isRejection(error: AuthError): boolean {
-  const { status } = error;
-  return status !== undefined && status >= 400 && status < 500 && status !== 429;
-}
-
-function authUnavailable(cause: unknown): AuthResult {
-  console.error("[auth] could not verify the session:", cause);
-  const body = { error: "Sign-in service is not responding. Please try again.", code: "unavailable" };
-  return { ok: false, response: NextResponse.json(body, { status: 503, headers: { "Retry-After": "5" } }) };
+function authUnavailable(err: unknown): AuthResult {
+  logger.warn("auth: could not verify the session", { err });
+  const response = apiError(503, "unavailable", "Sign-in service is not responding. Please try again.");
+  response.headers.set("Retry-After", "5");
+  return { ok: false, response };
 }
 
 /**
@@ -72,7 +66,7 @@ export async function requireUser(req: Request): Promise<AuthResult> {
     return authUnavailable(e);
   }
   const { data, error } = result;
-  if (error && !isRejection(error)) return authUnavailable(error);
+  if (error && !isRefusal(error)) return authUnavailable(error);
   if (error || !data.user) {
     return { ok: false, response: apiError(401, "unauthorized", "Authentication required") };
   }

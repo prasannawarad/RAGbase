@@ -1,5 +1,6 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { browserAuthFetch } from "@/lib/security/authFailure";
 import { SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
 import { normalizeSupabaseUrl } from "@/lib/supabase/url";
 
@@ -31,7 +32,10 @@ export function getSupabaseBrowser(): SupabaseClient {
   if (!url || !anon) {
     throw new Error("Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY");
   }
-  _browser = createBrowserClient(url, anon, { cookieOptions: SESSION_COOKIE_OPTIONS });
+  _browser = createBrowserClient(url, anon, {
+    cookieOptions: SESSION_COOKIE_OPTIONS,
+    global: { fetch: browserAuthFetch },
+  });
   return _browser;
 }
 

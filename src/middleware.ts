@@ -1,7 +1,9 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { logger } from "@/lib/logger";
+import { isRefusal, trackRefresh } from "@/lib/security/authFailure";
 import { withAuthTimeout } from "@/lib/security/authTimeout";
-import { SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
+import { isSessionCookie, SESSION_COOKIE_OPTIONS } from "@/lib/security/cookies";
 import { buildCsp, createNonce } from "@/lib/security/csp";
 import { normalizeSupabaseUrl } from "@/lib/supabase/url";
 
@@ -14,14 +16,18 @@ import { normalizeSupabaseUrl } from "@/lib/supabase/url";
  * /api/* is deliberately NOT redirected — API routes answer 401 JSON themselves via
  * requireUser(), because a redirect is the wrong response for fetch() callers.
  *
+ * When the auth server cannot be reached, a visitor who has a session gets the page anyway: pages are
+ * client-rendered shells with no user data, and every API route still runs requireUser(). Sending them to
+ * /login instead would invite a guest to start a new account and lose their documents.
+ *
  * Every return goes through finish(). A response built any other way would drop the refreshed session
  * cookies, and because refresh tokens are single-use that signs the user out.
  */
 
 const PUBLIC_PREFIXES = ["/login", "/auth/"];
 
-/** Needs no session, and must answer even when Supabase does not. */
-const HEALTH_PATH = "/api/health";
+/** Must answer even when Supabase does not, and need no session check: sign-out and callback handle their own. */
+const needsNoSession = (pathname: string) => pathname === "/api/health" || pathname.startsWith("/auth/");
 
 type CookieToSet = Parameters<NextResponse["cookies"]["set"]>;
 
@@ -56,18 +62,22 @@ export async function middleware(request: NextRequest) {
   };
 
   const { pathname } = request.nextUrl;
-  if (pathname === HEALTH_PATH) return proceed();
+  if (needsNoSession(pathname)) return proceed();
 
   const url = normalizeSupabaseUrl(process.env.SUPABASE_URL) ?? normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
   // Not configured (fresh clone): let the app render; the UI surfaces the config error.
   if (!url || !anon) return proceed();
 
+  const hasSession = request.cookies.getAll().some(({ name }) => isSessionCookie(name));
+  const refresh = trackRefresh();
   const supabase = createServerClient(url, anon, {
     cookieOptions: SESSION_COOKIE_OPTIONS,
+    global: { fetch: refresh.fetch },
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll: (list, headers) => {
+        if (refresh.failed()) return; // keep the session through an auth outage
         for (const { name, value, options } of list) {
           request.cookies.set(name, value);
           sessionCookies.set(name, [name, value, options]);
@@ -79,13 +89,17 @@ export async function middleware(request: NextRequest) {
   });
 
   // Do not run code between createServerClient and getUser() — it refreshes the cookies.
-  // On a timeout or a throw, pages go to /login (never treated as signed in) and /api/* passes through to requireUser().
-  // The session cookies are left alone, so the user is back in as soon as Supabase answers.
-  const result = await withAuthTimeout(supabase.auth.getUser()).catch((error) => {
-    console.error("[middleware] session check failed; continuing as signed out:", error);
-    return null;
-  });
-  const user = result?.data.user ?? null;
+  const { user, unavailable } = await withAuthTimeout(supabase.auth.getUser()).then(
+    ({ data, error }) => {
+      if (error && !isRefusal(error)) logger.warn("middleware: session check failed", { err: error });
+      return { user: data.user, unavailable: Boolean(error && !isRefusal(error)) };
+    },
+    (err: unknown) => {
+      logger.warn("middleware: session check failed", { err });
+      return { user: null, unavailable: true };
+    }
+  );
+  if (unavailable && hasSession) return proceed();
 
   const isApi = pathname.startsWith("/api/");
   const isPublic = PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p));
