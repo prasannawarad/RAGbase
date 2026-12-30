@@ -1,71 +1,123 @@
--- Tenant-isolation and search checks for migrations 005/006. Run on a scratch DB prepared with
--- local_stubs.sql (see that file). Each section prints its expectation; compare by eye.
--- Expected: T1 1 row; T2/T3 RLS errors; T5/T6 only Bob's chunk; T7 backup chunk first;
--- T8 2 rows; T9 3 rows; T10 two 'permission denied'; T11 count 0.
-\set ON_ERROR_STOP off
+-- Tenant-isolation, privilege and search checks for migrations 005/006/008.
+-- Run with `npm run db:test`. Every check is an assertion: the script stops at the first failure.
+-- Everything happens in one transaction that is rolled back, so it leaves no data behind.
+\set ON_ERROR_STOP on
+\set QUIET on
 \pset pager off
--- users
-insert into auth.users (id, email) values
- ('aaaaaaaa-0000-0000-0000-000000000001','alice@x.io'),
- ('bbbbbbbb-0000-0000-0000-000000000002','bob@x.io');
+begin;
+-- Exact scans: other tenants' rows already in the database must not make the HNSW index
+-- (which filters by tenant after the fact) return fewer rows than these assertions expect.
+set local enable_indexscan = off;
 
--- helper: random unit-ish vector
-create or replace function pg_temp.rv(seed int) returns vector language sql as $$
+insert into auth.users (id, email) values
+ ('aaaaaaaa-0000-4000-8000-00000000a11c','rls-alice@test.invalid'),
+ ('bbbbbbbb-0000-4000-8000-0000000000b0','rls-bob@test.invalid');
+
+-- helper: deterministic pseudo-random vector
+create function pg_temp.rv(seed int) returns vector language sql as $$
   select (select array_agg(sin(seed * g + g * 0.37))::vector(768) from generate_series(1,768) g)
 $$;
 
--- Alice (authenticated) ingests a doc + chunks
-set role authenticated; set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
-insert into documents (id, user_id, name, chunk_count) values ('d1000000-0000-0000-0000-000000000001', auth.uid(), 'alice-ops.md', 3);
+-- Alice ingests a document with three chunks
+set local role authenticated;
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-4000-8000-00000000a11c';
+insert into documents (id, user_id, name, chunk_count) values ('d1000000-0000-4000-8000-000000000001', auth.uid(), 'alice-ops.md', 3);
 insert into chunks (user_id, document_id, chunk_index, content, embedding) values
- (auth.uid(), 'd1000000-0000-0000-0000-000000000001', 0, 'Database backups run nightly at 02:00 UTC and are retained for 30 days.', pg_temp.rv(1)),
- (auth.uid(), 'd1000000-0000-0000-0000-000000000001', 1, 'Rate limiting is applied per user with a sliding window.',               pg_temp.rv(2)),
- (auth.uid(), 'd1000000-0000-0000-0000-000000000001', 2, 'The weather in the office is usually sunny.',                          pg_temp.rv(3));
-reset role;
+ (auth.uid(), 'd1000000-0000-4000-8000-000000000001', 0, 'Database backups run nightly at 02:00 UTC and are retained for 30 days.', pg_temp.rv(1)),
+ (auth.uid(), 'd1000000-0000-4000-8000-000000000001', 1, 'Rate limiting is applied per user with a sliding window.',               pg_temp.rv(2)),
+ (auth.uid(), 'd1000000-0000-4000-8000-000000000001', 2, 'The weather in the office is usually sunny.',                          pg_temp.rv(3));
 
--- Bob (authenticated) ingests his own doc
-set role authenticated; set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
-insert into documents (id, user_id, name, chunk_count) values ('d2000000-0000-0000-0000-000000000002', auth.uid(), 'bob-secret.md', 1);
+-- Bob ingests his own
+set local request.jwt.claim.sub = 'bbbbbbbb-0000-4000-8000-0000000000b0';
+insert into documents (id, user_id, name, chunk_count) values ('d2000000-0000-4000-8000-000000000002', auth.uid(), 'bob-secret.md', 1);
 insert into chunks (user_id, document_id, chunk_index, content, embedding) values
- (auth.uid(), 'd2000000-0000-0000-0000-000000000002', 0, 'Bob confidential: the backup password is hunter2.', pg_temp.rv(1));
+ (auth.uid(), 'd2000000-0000-4000-8000-000000000002', 0, 'Bob confidential: the backup password is hunter2.', pg_temp.rv(1));
+
+do $$ begin
+  assert (select array_agg(name) from documents) = array['bob-secret.md'], 'T1: Bob must see only his own documents';
+  assert (select count(*) from chunks) = 1, 'T1: Bob must see only his own chunks';
+end $$;
+
+do $$ begin
+  begin
+    insert into chunks (user_id, document_id, chunk_index, content, embedding)
+      values (auth.uid(), 'd1000000-0000-4000-8000-000000000001', 9, 'injected', pg_temp.rv(5));
+  exception when insufficient_privilege then return;
+  end;
+  raise exception 'T2: Bob planted a chunk inside Alice''s document';
+end $$;
+
+do $$ begin
+  begin
+    insert into documents (user_id, name) values ('aaaaaaaa-0000-4000-8000-00000000a11c', 'forged');
+  exception when insufficient_privilege then return;
+  end;
+  raise exception 'T3: Bob created a document owned by Alice';
+end $$;
+
+do $$
+declare n int;
+begin
+  update documents set name = 'pwned' where id = 'd1000000-0000-4000-8000-000000000001';
+  get diagnostics n = row_count;
+  assert n = 0, 'T4: Bob updated Alice''s document';
+  delete from documents where id = 'd1000000-0000-4000-8000-000000000001';
+  get diagnostics n = row_count;
+  assert n = 0, 'T4: Bob deleted Alice''s document';
+end $$;
+
+do $$ begin
+  assert (select array_agg(distinct document_id) from hybrid_search_chunks('backup password', pg_temp.rv(1), 5, null))
+       = array['d2000000-0000-4000-8000-000000000002'::uuid], 'T5: Bob''s hybrid search leaked another tenant';
+  assert (select count(*) from match_chunks(pg_temp.rv(1), 5, null)) = 1, 'T6: Bob''s vector search leaked another tenant';
+  assert (select count(*) from match_chunks(pg_temp.rv(1), 5, 'd1000000-0000-4000-8000-000000000001')) = 0,
+         'T6: filtering on Alice''s document id returned her chunks to Bob';
+end $$;
+
+set local request.jwt.claim.sub = 'aaaaaaaa-0000-4000-8000-00000000a11c';
+do $$ begin
+  -- the query vector points at the weather chunk, so only the keyword leg can rank backups first
+  assert (select content from hybrid_search_chunks('When do backups run nightly?', pg_temp.rv(3), 3, null) limit 1)
+         like 'Database backups%', 'T7: hybrid search did not rank the keyword match first';
+  assert (select count(*) from match_chunks(pg_temp.rv(2), 2, 'd1000000-0000-4000-8000-000000000001')) = 2,
+         'T8: filtered vector search with topK=2 must return 2 rows';
+  assert (select count(*) from hybrid_search_chunks('the and of', pg_temp.rv(1), 3, null)) = 3,
+         'T9: a stopword-only query must still return the vector leg';
+end $$;
+
+-- anon: no table or function access at all
+set local role anon;
+do $$ begin
+  begin perform count(*) from documents; raise exception 'T10: anon can read documents';
+  exception when insufficient_privilege then null; end;
+  begin perform count(*) from chunks; raise exception 'T10: anon can read chunks';
+  exception when insufficient_privilege then null; end;
+  begin perform count(*) from match_chunks(null::vector, 1, null); raise exception 'T10: anon can call match_chunks';
+  exception when insufficient_privilege then null; end;
+  begin perform count(*) from hybrid_search_chunks('x', null::vector, 1, null); raise exception 'T10: anon can call hybrid_search_chunks';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+-- an authenticated role with no user in the JWT sees nothing
+set local role authenticated;
+set local request.jwt.claim.sub = '';
+do $$ begin
+  assert (select count(*) from documents) = 0, 'T11: a session without a user can read documents';
+end $$;
+
 reset role;
+do $$
+declare t text; r text; p text;
+begin
+  foreach t in array array['documents', 'chunks', 'ingest_chunks'] loop
+    assert (select relrowsecurity from pg_class where oid = ('public.' || t)::regclass), 'T12: RLS disabled on ' || t;
+    foreach r in array array['anon', 'authenticated'] loop
+      foreach p in array array['truncate', 'references', 'trigger'] loop
+        assert not has_table_privilege(r, 'public.' || t, p), format('T12: %s has %s on %s', r, p, t);
+      end loop;
+    end loop;
+  end loop;
+end $$;
 
-\echo '--- T1: Bob sees only his own documents (expect 1: bob-secret.md)'
-set role authenticated; set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
-select name from documents;
-
-\echo '--- T2: Bob tries to plant a chunk inside ALICE''s document (expect RLS error)'
-insert into chunks (user_id, document_id, chunk_index, content, embedding)
- values (auth.uid(), 'd1000000-0000-0000-0000-000000000001', 9, 'injected', pg_temp.rv(5));
-
-\echo '--- T3: Bob tries to claim Alice as owner (expect RLS error)'
-insert into documents (user_id, name) values ('aaaaaaaa-0000-0000-0000-000000000001', 'forged');
-
-\echo '--- T4: Bob deletes Alice''s doc by id (expect DELETE 0)'
-delete from documents where id = 'd1000000-0000-0000-0000-000000000001';
-
-\echo '--- T5: Bob''s hybrid search for "backup" must return ONLY Bob''s chunk'
-select left(content, 40) as content, document_id from hybrid_search_chunks('backup password', pg_temp.rv(1), 5, null);
-\echo '--- T6: Bob''s vector search must return ONLY Bob''s chunk (1 row)'
-select left(content, 40) as content from match_chunks(pg_temp.rv(1), 5, null);
-reset role;
-
-\echo '--- T7: Alice hybrid search "backups nightly" (keyword leg: expect backup chunk first)'
-set role authenticated; set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
-select left(content, 50) as content, round(keyword_score::numeric,3) kw, round(rrf_score::numeric,4) rrf from hybrid_search_chunks('When do backups run nightly?', pg_temp.rv(3), 3, null);
-\echo '--- T8: Alice vector search filtered to her doc, topK=2 (expect 2 rows)'
-select left(content, 40), round(distance::numeric,3) from match_chunks(pg_temp.rv(2), 2, 'd1000000-0000-0000-0000-000000000001');
-\echo '--- T9: stopword-only keyword query still works (vector leg only, no error)'
-select count(*) from hybrid_search_chunks('the and of', pg_temp.rv(1), 3, null);
-reset role;
-
-\echo '--- T10: anon role has no table or function access (expect permission denied x2)'
-set role anon;
-select count(*) from documents;
-select count(*) from match_chunks(pg_temp.rv(1), 1, null);
-reset role;
-
-\echo '--- T11: no-session authenticated user (auth.uid() null) sees nothing (expect 0)'
-set role authenticated; reset request.jwt.claim.sub;
-select count(*) from documents;
-reset role;
+rollback;
+\echo 'rls_isolation: all checks passed'
