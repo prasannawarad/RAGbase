@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { apiError, devDetails, parseBody } from "@/lib/api/http";
+import { apiError, devDetails, parseBody, withRoute } from "@/lib/api/http";
+import { reportError } from "@/lib/errorReporting";
+import { addLogFields, setLogUser } from "@/lib/logger";
 import { ingestSchema, LIMITS } from "@/lib/api/schemas";
 import { requireUser } from "@/lib/auth";
 import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
@@ -50,13 +52,14 @@ function toClientDocument(row: DocRow) {
  * Re-uploading identical text is a no-op: the existing document is returned (200, duplicate: true),
  * so no embedding quota is spent twice.
  */
-export async function POST(req: Request) {
+async function ingest(req: Request) {
   // Writes rows — keep it low.
   const blocked = await guardRequest(req, { name: "ingest", limit: 10 });
   if (blocked) return blocked;
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   const { supabase, user } = auth;
+  setLogUser(user.id);
   const perUser =
     (await guardUser(user.id, { name: "ingest", limit: 10 })) ??
     (await guardDailyBudget(user.id, "ingest", 100));
@@ -112,11 +115,12 @@ export async function POST(req: Request) {
       const winner = await findExisting();
       if (winner) return NextResponse.json({ document: toClientDocument(winner), duplicate: true });
     }
-    console.error("[INGEST ERROR - DOCUMENT INSERT]:", error);
+    await reportError("ingest: document insert failed", error);
     return apiError(500, "internal_error", "Failed to create document", devDetails(error?.message));
   }
 
   const docId = (inserted as DocRow).id;
+  addLogFields({ documentId: docId, chunkCount: chunks.length });
 
   for (let i = 0; i < chunks.length; i += STAGE_INSERT_BATCH) {
     const rows = chunks.slice(i, i + STAGE_INSERT_BATCH).map((content, j) => ({
@@ -127,7 +131,7 @@ export async function POST(req: Request) {
     }));
     const { error: stageError } = await supabase.from("ingest_chunks").insert(rows);
     if (stageError) {
-      console.error("[INGEST ERROR - STAGING]:", stageError);
+      await reportError("ingest: staging chunks failed", stageError);
       // Cascade removes any staging rows already written.
       await supabase.from("documents").delete().eq("id", docId);
       return apiError(500, "internal_error", "Failed to queue chunks", devDetails(stageError.message));
@@ -136,3 +140,5 @@ export async function POST(req: Request) {
 
   return NextResponse.json({ document: toClientDocument(inserted as DocRow), duplicate: false }, { status: 202 });
 }
+
+export const POST = withRoute("/api/ingest", ingest);

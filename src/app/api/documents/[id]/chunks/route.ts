@@ -2,16 +2,19 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import type { VectorDoc } from "@/lib/vectorStore";
 import { tokenize } from "@/lib/tokenizer";
-import { apiError, validate } from "@/lib/api/http";
+import { apiError, validate, withRoute } from "@/lib/api/http";
+import { reportError } from "@/lib/errorReporting";
+import { setLogUser } from "@/lib/logger";
 import { documentIdParamSchema } from "@/lib/api/schemas";
 
-export async function GET(
+async function getChunks(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   const { supabase } = auth;
+  setLogUser(auth.user.id);
 
   const params = validate(documentIdParamSchema, await context.params);
   if (!params.ok) return params.response;
@@ -24,7 +27,7 @@ export async function GET(
       .eq("document_id", documentId)
       .order("chunk_index", { ascending: true });
 
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(error.message, { cause: error });
 
     const chunks: VectorDoc[] = (data || []).map((row) => {
       const meta = (row.metadata || {}) as Record<string, unknown>;
@@ -44,7 +47,9 @@ export async function GET(
 
     return NextResponse.json({ chunks });
   } catch (e) {
-    console.error("[api/documents/[id]/chunks]", e);
+    await reportError("load chunks failed", e);
     return apiError(500, "internal_error", "Failed to load chunks", { chunks: [] });
   }
 }
+
+export const GET = withRoute("/api/documents/[id]/chunks", getChunks);

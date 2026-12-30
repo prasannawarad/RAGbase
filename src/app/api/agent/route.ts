@@ -9,7 +9,9 @@ import { embedQueryCached } from "@/lib/embedCache";
 import { startTrace, flushTraces } from "@/lib/observability";
 import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
-import { apiError, parseBody } from "@/lib/api/http";
+import { apiError, parseBody, withRoute } from "@/lib/api/http";
+import { reportError } from "@/lib/errorReporting";
+import { deferCompletion, logger, setLogUser } from "@/lib/logger";
 import { agentSchema } from "@/lib/api/schemas";
 
 /**
@@ -34,12 +36,13 @@ function dailyLimit(envName: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export async function POST(req: Request) {
+async function agent(req: Request) {
   const blocked = await guardRequest(req, { name: "agent", limit: 10 });
   if (blocked) return blocked;
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   const { supabase, user } = auth;
+  setLogUser(user.id);
   const perUser =
     (await guardUser(user.id, { name: "agent", limit: 10 })) ??
     (await guardDailyBudget(user.id, "chat", dailyLimit("DAILY_CHAT_LIMIT", 300)));
@@ -64,7 +67,11 @@ export async function POST(req: Request) {
     // Embedding failure throws (counted as a failed search) instead of falling back to mock
     // vectors: near-random context would look like a confident answer.
     search: async (query) => {
-      const { embedding } = await embedQueryCached(query);
+      // The graph swallows failed searches, so log here or an embedding outage is invisible.
+      const { embedding } = await embedQueryCached(query).catch((e) => {
+        logger.warn("agent search: query embedding failed", { err: e });
+        throw e;
+      });
       const docs = useHybrid
         ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
         : await vectorSearch(supabase, embedding, topK, filterDocumentId);
@@ -82,7 +89,8 @@ export async function POST(req: Request) {
         if (!out.trim()) throw new Error("empty completion");
         gen?.end({ output: out });
         return out;
-      } catch {
+      } catch (e) {
+        logger.warn("agent llm step: groq failed, trying gemini", { step: name, err: e });
         const out = await generateGemini(prompt, opts); // throws → graph node fails open
         gen?.end({ output: out, model: GEMINI_TEXT_MODEL });
         return out;
@@ -92,10 +100,28 @@ export async function POST(req: Request) {
 
   const started = Date.now();
   const encoder = new TextEncoder();
+  const finish = deferCompletion();
+  // Set when the client disconnects: stop writing, and stop spending LLM quota.
+  const abort = new AbortController();
+  let provider: string | undefined;
+  let rounds = 0;
+  const complete = (outcome: "completed" | "aborted" | "error") =>
+    finish({ outcome, provider, rounds, llmCalls, mode: wantAnswer ? "stream" : "context-only" });
+
+  const onDisconnect = () => {
+    abort.abort();
+    complete("aborted");
+  };
+  // req.signal covers a client that left before the response was ever read or cancelled.
+  if (req.signal.aborted) onDisconnect();
+  else req.signal.addEventListener("abort", onDisconnect, { once: true });
 
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const send = (e: AgentEvent) => controller.enqueue(encoder.encode(encodeEvent(e)));
+      const send = (e: AgentEvent) => {
+        if (!abort.signal.aborted) controller.enqueue(encoder.encode(encodeEvent(e)));
+      };
+      let outcome: "completed" | "error" = "completed";
       try {
         // Run the graph, forwarding each node's step as it completes.
         const graph = buildAgentGraph(deps);
@@ -108,6 +134,8 @@ export async function POST(req: Request) {
             trace?.event({ name: `step:${step.node}`, output: step });
           }
           sentSteps = final.steps.length;
+          rounds = final.round ?? 0;
+          if (abort.signal.aborted) return;
         }
         if (!final) throw new Error("agent produced no state");
 
@@ -124,9 +152,11 @@ export async function POST(req: Request) {
 
         const prompt = buildAnswerPrompt(question, context, history);
         const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
-        const { model, text } = await streamAnswer(prompt, answerOpts, groqModel, (t) =>
+        const { model, text, truncated } = await streamAnswer(prompt, answerOpts, groqModel, abort.signal, (t) =>
           send({ type: "delta", text: t })
         );
+        provider = model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
+        if (truncated || model === "fallback") outcome = "error";
         llmCalls++;
         trace?.generation({ name: "answer", input: prompt, model, output: text, endTime: new Date() });
 
@@ -134,14 +164,19 @@ export async function POST(req: Request) {
         trace?.update({ output: { text, rounds: final.round, llmCalls, ms, contextIds: context.map((c) => c.id) } });
         send({ type: "done", model, rounds: final.round, llmCalls, ms });
       } catch (e) {
-        console.error("[api/agent]", e);
+        outcome = "error";
+        await reportError("agent request failed", e);
         trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
         send({ type: "error", message: "Agent request failed" });
       } finally {
         await flushTraces();
-        controller.close();
+        if (!abort.signal.aborted) {
+          complete(outcome);
+          controller.close();
+        }
       }
     },
+    cancel: onDisconnect,
   });
 
   return new Response(body, {
@@ -162,16 +197,21 @@ async function streamAnswer(
   prompt: string,
   opts: { temperature: number; maxOutputTokens: number },
   groqModel: string,
+  signal: AbortSignal,
   onDelta: (t: string) => void
-): Promise<{ model: string; text: string }> {
+): Promise<{ model: string; text: string; truncated?: boolean }> {
   const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
     [groqModel, () => openGroqChatTextStream(prompt, opts)],
     [GEMINI_TEXT_MODEL, () => openGeminiChatTextStream(prompt, opts)],
   ];
   for (const [model, open] of streams) {
     let text = "";
+    if (signal.aborted) return { model, text };
     try {
       const reader = (await open()).getReader();
+      const stop = () => void reader.cancel().catch(() => {});
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
       const dec = new TextDecoder();
       for (;;) {
         const { done, value } = await reader.read();
@@ -184,8 +224,12 @@ async function streamAnswer(
       }
       if (text) return { model, text };
     } catch (e) {
-      console.warn(`[api/agent] ${model} stream failed:`, e);
-      if (text) return { model, text };
+      if (signal.aborted) return { model, text };
+      if (text) {
+        await reportError("agent answer stream failed mid-response", e, { model });
+        return { model, text, truncated: true };
+      }
+      logger.warn("agent answer stream failed", { model, err: e });
     }
   }
   const texts: [string, () => Promise<string>][] = [
@@ -193,6 +237,7 @@ async function streamAnswer(
     [GEMINI_TEXT_MODEL, () => generateGemini(prompt, opts)],
   ];
   for (const [model, gen] of texts) {
+    if (signal.aborted) return { model, text: "" };
     try {
       const text = (await gen()).trim();
       if (text) {
@@ -200,9 +245,12 @@ async function streamAnswer(
         return { model, text };
       }
     } catch (e) {
-      console.warn(`[api/agent] ${model} text failed:`, e);
+      logger.warn("agent answer generateText failed", { model, err: e });
     }
   }
+  await reportError("agent: all providers failed", new Error("all providers failed"));
   onDelta(FALLBACK_TEXT);
   return { model: "fallback", text: FALLBACK_TEXT };
 }
+
+export const POST = withRoute("/api/agent", agent);

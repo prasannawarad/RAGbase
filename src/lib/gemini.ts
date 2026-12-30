@@ -1,3 +1,5 @@
+import { logger } from "./logger";
+
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 function getApiKey(): string {
@@ -44,7 +46,7 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
       // Free tier allows 100 embed requests/min; respect the suggested delay.
       const suggested = data.error?.message?.match(/retry in ([\d.]+)s/i);
       const delayMs = suggested ? Math.ceil(parseFloat(suggested[1]) * 1000) + 1000 : 45_000;
-      console.warn(`[gemini] embed rate-limited, retrying in ${Math.round(delayMs / 1000)}s`);
+      logger.warn("gemini embed rate-limited, retrying", { delayMs, attempt: attempt + 1 });
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
@@ -179,6 +181,10 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
       } catch (e) {
         controller.error(e instanceof Error ? e : new Error(String(e)));
       }
+    },
+    // Client went away: stop pulling from Gemini instead of generating into the void.
+    cancel(reason) {
+      return reader.cancel(reason);
     },
   });
 }

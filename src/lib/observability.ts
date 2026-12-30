@@ -1,5 +1,6 @@
 import { Langfuse } from "langfuse";
 import type { LangfuseTraceClient } from "langfuse";
+import { bindRequestContext, logger } from "@/lib/logger";
 
 /**
  * Optional Langfuse tracing. Enabled only when LANGFUSE_SECRET_KEY and
@@ -45,34 +46,83 @@ export async function flushTraces(): Promise<void> {
   try {
     await lf.flushAsync();
   } catch (e) {
-    console.warn("[observability] flush failed:", e);
+    logger.warn("trace flush failed", { err: e });
   }
 }
 
+export type StreamEnd = {
+  /** Everything forwarded before the stream ended (partial unless `completed`). */
+  text: string;
+  outcome: "completed" | "aborted" | "error";
+  bytes: number;
+  error?: unknown;
+};
+
 /**
- * Pass-through wrapper for a UTF-8 text stream that accumulates the full text
- * and invokes `onComplete` once the source closes. Response bytes are
- * forwarded untouched.
+ * Pass-through wrapper for a UTF-8 text stream that calls `onEnd` exactly once, however the
+ * stream ends: source finished, source failed mid-way, or the client went away (which also
+ * cancels the source). Bytes are forwarded untouched. On completion and error `onEnd` is
+ * awaited before the response closes, so serverless trace flushing still happens.
+ *
+ * Pass the request's `signal`: a client that leaves before the response headers are sent gets
+ * a stream that is never read or cancelled, and only the signal reveals it.
  */
 export function tapTextStream(
   source: ReadableStream<Uint8Array>,
-  onComplete: (fullText: string) => Promise<void> | void
+  onEnd: (end: StreamEnd) => Promise<void> | void,
+  signal?: AbortSignal
 ): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
   const decoder = new TextDecoder();
-  let full = "";
-  const transform = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      full += decoder.decode(chunk, { stream: true });
-      controller.enqueue(chunk);
-    },
-    async flush() {
-      full += decoder.decode();
+  const inRequest = bindRequestContext();
+  let text = "";
+  let bytes = 0;
+  let ended = false;
+
+  const end = (outcome: StreamEnd["outcome"], error?: unknown) => {
+    if (ended) return Promise.resolve();
+    ended = true;
+    text += decoder.decode();
+    return inRequest(async () => {
       try {
-        await onComplete(full);
+        await onEnd({ text, outcome, bytes, ...(outcome === "error" && { error }) });
       } catch (e) {
-        console.warn("[observability] stream onComplete failed:", e);
+        logger.warn("stream end handler failed", { err: e });
+      }
+    });
+  };
+
+  const abandon = (reason: unknown) => {
+    if (ended) return Promise.resolve();
+    const finished = end("aborted");
+    void reader.cancel(reason).catch(() => {});
+    return finished;
+  };
+  const onAbort = () => void abandon(signal?.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (ended) return controller.close(); // abandoned while the read was pending
+        if (done) {
+          await end("completed");
+          controller.close();
+          return;
+        }
+        text += decoder.decode(value, { stream: true });
+        bytes += value.byteLength;
+        controller.enqueue(value);
+      } catch (e) {
+        if (ended) return;
+        await end("error", e);
+        controller.error(e);
       }
     },
+    async cancel(reason) {
+      await abandon(reason);
+    },
   });
-  return source.pipeThrough(transform);
 }

@@ -4,7 +4,9 @@ import { generateText as generateGemini, openGeminiChatTextStream, GEMINI_TEXT_M
 import { startTrace, flushTraces, tapTextStream } from "@/lib/observability";
 import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
-import { apiError, parseBody } from "@/lib/api/http";
+import { apiError, parseBody, withRoute } from "@/lib/api/http";
+import { reportError } from "@/lib/errorReporting";
+import { addLogFields, deferCompletion, logger, setLogUser } from "@/lib/logger";
 import { chatSchema } from "@/lib/api/schemas";
 
 const GROQ_MODEL = groqModelName();
@@ -15,6 +17,8 @@ function dailyLimit(envName: string, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 const GEMINI_MODEL = GEMINI_TEXT_MODEL;
+
+const providerOf = (model: string) => (model === GEMINI_MODEL ? "gemini" : "groq");
 
 function parseSummaryFromModel(raw: string): {
   summary: string;
@@ -75,13 +79,14 @@ const streamHeaders = {
  * - RAG chat → streaming text/plain (UTF-8 deltas) with X-Chat-Stream: 1, or JSON fallback { mode: "text", text }
  * - Document summary → { mode: "summary", ... } (JSON, non-streaming)
  */
-export async function POST(req: Request) {
+async function chat(req: Request) {
   // LLM generation is the most expensive call — cap it tightest.
   const blocked = await guardRequest(req, { name: "chat", limit: 20 });
   if (blocked) return blocked;
   // Burns LLM / embedding quota — signed-in users only.
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  setLogUser(auth.user.id);
   const perUser =
     (await guardUser(auth.user.id, { name: "chat", limit: 20 })) ??
     (await guardDailyBudget(auth.user.id, "chat", dailyLimit("DAILY_CHAT_LIMIT", 300)));
@@ -115,13 +120,16 @@ export async function POST(req: Request) {
         try {
           model = GEMINI_MODEL;
           raw = await generateGemini(prompt, { temperature: 0.4, maxOutputTokens: 3000 });
-        } catch {
+        } catch (e) {
+          await reportError("summary: all providers failed", e);
+          addLogFields({ provider: "fallback", mode: "summary" });
           gen?.end({ output: null, level: "ERROR", statusMessage: "all providers failed" });
           await flushTraces();
           return NextResponse.json(FALLBACK_SUMMARY);
         }
       }
       gen?.end({ output: raw, model });
+      addLogFields({ provider: providerOf(model), model, mode: "summary" });
       const parsed = parseSummaryFromModel(raw);
       trace?.update({ output: parsed ?? { error: "unparseable summary" } });
       await flushTraces();
@@ -135,22 +143,26 @@ export async function POST(req: Request) {
     }
 
     const streamResponse = (stream: ReadableStream<Uint8Array>, model: string) => {
-      if (!trace) return new Response(stream, { headers: streamHeaders });
-      const gen = trace.generation({
+      const gen = trace?.generation({
         name: "rag-answer",
         input: prompt,
         model,
         modelParameters: { temperature: 0.3, max_tokens: 3000 },
       });
-      const tapped = tapTextStream(stream, async (fullText) => {
-        gen.end({ output: fullText });
-        trace.update({ output: { text: fullText, streamed: true, model } });
+      const finish = deferCompletion();
+      const tapped = tapTextStream(stream, async ({ text, outcome, bytes, error }) => {
+        if (outcome === "error") await reportError("chat stream failed mid-response", error, { model });
+        finish({ provider: providerOf(model), model, mode: "stream", outcome, bytes });
+        if (!trace) return;
+        gen?.end({ output: text, ...(outcome !== "completed" && { level: "WARNING", statusMessage: outcome }) });
+        trace.update({ output: { text, streamed: true, model, outcome } });
         await flushTraces();
-      });
+      }, req.signal);
       return new Response(tapped, { headers: streamHeaders });
     };
 
     const traceCompletion = async (text: string, model: string) => {
+      addLogFields({ provider: providerOf(model), model, mode: "text" });
       if (!trace) return;
       trace.generation({
         name: "rag-answer",
@@ -168,24 +180,25 @@ export async function POST(req: Request) {
       const stream = await openGroqChatTextStream(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
       return streamResponse(stream, GROQ_MODEL);
     } catch (groqStreamErr) {
-      console.warn("[api/chat] Groq stream failed:", groqStreamErr);
+      logger.warn("groq stream failed", { err: groqStreamErr });
       try {
         const stream = await openGeminiChatTextStream(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
         return streamResponse(stream, GEMINI_MODEL);
       } catch (geminiStreamErr) {
-        console.warn("[api/chat] Gemini stream failed:", geminiStreamErr);
+        logger.warn("gemini stream failed", { err: geminiStreamErr });
         try {
           const text = await generateGroq(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
           await traceCompletion(text, GROQ_MODEL);
           return jsonTextFromCompletion(text);
         } catch (groqTextErr) {
-          console.warn("[api/chat] Groq generateText failed:", groqTextErr);
+          logger.warn("groq generateText failed", { err: groqTextErr });
           try {
             const text = await generateGemini(prompt, { temperature: 0.3, maxOutputTokens: 3000 });
             await traceCompletion(text, GEMINI_MODEL);
             return jsonTextFromCompletion(text);
           } catch (geminiTextErr) {
-            console.warn("[api/chat] Gemini generateText failed:", geminiTextErr);
+            await reportError("chat: all providers failed", geminiTextErr);
+            addLogFields({ provider: "fallback", mode: "text" });
             trace?.update({ output: { error: "all providers failed" } });
             await flushTraces();
             return NextResponse.json({ mode: "text", text: FALLBACK_TEXT });
@@ -194,7 +207,9 @@ export async function POST(req: Request) {
       }
     }
   } catch (e) {
-    console.error("[api/chat] unexpected", e);
+    await reportError("chat request failed", e);
     return apiError(500, "internal_error", "Chat request failed");
   }
 }
+
+export const POST = withRoute("/api/chat", chat);

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { ZodType } from "zod";
 import { LIMITS } from "@/lib/api/schemas";
+import { reportError } from "@/lib/errorReporting";
+import { logCompletion, logger, resolveRequestId, runWithRequestContext, type RequestContext } from "@/lib/logger";
 
 /**
  * Shared HTTP helpers for API routes.
@@ -20,7 +22,8 @@ export type ApiErrorCode =
   | "not_found"
   | "rate_limited"
   | "not_configured"
-  | "internal_error";
+  | "internal_error"
+  | "unavailable";
 
 export function apiError(
   status: number,
@@ -83,4 +86,41 @@ export function validate<T>(schema: ZodType<T>, value: unknown): ParseResult<T> 
   const first = issues[0];
   const message = first?.path ? `Invalid "${first.path}": ${first.message}` : "Invalid request";
   return { ok: false, response: apiError(400, "validation_failed", message, { issues }) };
+}
+
+/**
+ * Wrap a route handler with request-scoped logging: a request id (accepted or generated, echoed
+ * as `x-request-id`, attached to every log line), one "request completed" line with route,
+ * status, duration and user id, and a last-resort catch that keeps the `{ error, code }` contract.
+ * Streaming handlers call `deferCompletion()` so the line is written when the stream ends.
+ */
+export function withRoute<A extends unknown[]>(
+  route: string,
+  handler: (req: Request, ...args: A) => Promise<Response>,
+  options: { quiet?: boolean } = {}
+): (req: Request, ...args: A) => Promise<Response> {
+  return (req, ...args) => {
+    const ctx: RequestContext = {
+      requestId: resolveRequestId(req.headers.get("x-request-id")),
+      route,
+      method: req.method,
+    };
+    return runWithRequestContext(ctx, async () => {
+      let res: Response;
+      try {
+        res = await handler(req, ...args);
+      } catch (e) {
+        ctx.deferred = false;
+        await reportError("unhandled route error", e);
+        res = apiError(500, "internal_error", "Internal server error");
+      }
+      res.headers.set("x-request-id", ctx.requestId);
+      if (!ctx.deferred) {
+        // Quiet routes (liveness probes) only log at info level and above when something is wrong.
+        if (options.quiet && res.status < 400) logger.debug("request completed", { status: res.status });
+        else logCompletion(res.status);
+      }
+      return res;
+    });
+  };
 }
