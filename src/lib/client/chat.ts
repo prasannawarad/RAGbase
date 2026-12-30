@@ -1,6 +1,7 @@
 import { createEventDecoder, describeStep } from "@/lib/agent/events";
 import { readJsonOnce } from "@/lib/client/http";
 import type { DocSummary } from "@/lib/client/types";
+import { parseAnswerMetadata } from "@/lib/llmSecurity/metadata";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 type ChatApiResponse =
@@ -36,6 +37,9 @@ export async function fetchChatJson(prompt: string): Promise<ChatApiResponse> {
 /** The part of a raw answer the user sees: the trailing metadata block is hidden, even half-written. */
 const visibleText = (raw: string) => raw.replace(/<metadata>[\s\S]*$/, "").trim();
 
+/** A response that ended without any answer text is a failure, however cleanly it closed. */
+const NO_ANSWER = "The server returned no answer. Please try again.";
+
 const DEFAULT_METADATA = `<metadata>{"confidence":"medium","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
 
 /** Make sure a streamed answer ends in one complete metadata block, whatever the stream delivered. */
@@ -49,7 +53,7 @@ function withMetadata(raw: string, interrupted: boolean): string {
 /**
  * RAG chat: reads Gemini stream (text/plain) or JSON fallback ({ mode: "text", text }).
  * Calls onDelta with visible text (metadata block hidden while streaming). If the stream breaks after some
- * text arrived, that text is kept and marked `interrupted`; with no text it throws.
+ * text arrived, that text is kept and marked `interrupted`; a response with no text throws, however it ended.
  */
 export async function consumeRagChatResponse(
   prompt: string,
@@ -99,6 +103,7 @@ export async function consumeRagChatResponse(
     } finally {
       reader.releaseLock();
     }
+    if (!visibleText(raw)) throw new Error(NO_ANSWER);
     return { raw: withMetadata(raw, interrupted), interrupted };
   }
 
@@ -118,7 +123,7 @@ export async function consumeRagChatResponse(
 /**
  * Agent mode: POST /api/agent streams NDJSON events (src/lib/agent/events.ts). The server owns
  * retrieval, so the chunks the answer cites arrive as a `context` event. A complete answer ends with `done`;
- * text followed by `error`, a broken connection or silence is kept and marked `interrupted`.
+ * text followed by `error`, a broken connection or silence is kept and marked `interrupted`; no text throws.
  */
 export async function consumeAgentResponse(
   body: { question: string; topK: number; useHybrid: boolean; history: { role: "user" | "assistant"; text: string }[] },
@@ -173,30 +178,14 @@ export async function consumeAgentResponse(
   } finally {
     reader.releaseLock();
   }
-  const hasText = visibleText(raw) !== "";
-  if (failure && !hasText) throw new Error(failure);
-  const interrupted = hasText && !completed;
+  if (!visibleText(raw)) throw new Error(failure ?? NO_ANSWER);
+  const interrupted = !completed;
   return { raw: withMetadata(raw, interrupted), context, interrupted };
 }
 
-// Parse streamed response into answer + metadata
-type StreamMetadata = {
-  confidence?: string;
-  sources_used?: number[];
-  key_entities?: string[];
-  follow_up_questions?: string[];
-};
-
+/** Split a finished answer into its text and its (validated) metadata block. */
 export function parseStreamedResponse(fullText: string) {
   const metaMatch = fullText.match(/<metadata>([\s\S]*?)<\/metadata>/);
   const answer = fullText.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim();
-  let metadata: StreamMetadata = {};
-  if (metaMatch) {
-    try {
-      metadata = JSON.parse(metaMatch[1].trim()) as StreamMetadata;
-    } catch {
-      /* ignore */
-    }
-  }
-  return { answer, metadata };
+  return { answer, metadata: parseAnswerMetadata(metaMatch?.[1] ?? "") };
 }

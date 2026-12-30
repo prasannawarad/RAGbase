@@ -65,10 +65,13 @@ describe("agent stream", () => {
     await expect(ask([context], true)).rejects.toThrow("network error");
   });
 
-  it("silent close before any text: an empty answer without a notice, as before", async () => {
-    const r = await ask([context]);
-    expect(r.interrupted).toBe(false);
-    expect(parseStreamedResponse(r.raw).answer).toBe("");
+  it.each([
+    ["silent close", [context]],
+    ["no events at all", []],
+    ["done without any text", [context, done]],
+    ["done with only a metadata block", [context, delta(META), done]],
+  ])("%s: throws instead of showing an empty answer", async (_name, events) => {
+    await expect(ask(events as AgentEvent[])).rejects.toThrow("no answer");
   });
 });
 
@@ -102,6 +105,10 @@ describe("chat stream", () => {
 
   it("reader throw before any text: throws", async () => {
     await expect(ask([], true)).rejects.toThrow("network error");
+  });
+
+  it.each([[[]], [[META]], [["  \n"]]])("an empty stream throws instead of showing an empty answer (%j)", async (parts) => {
+    await expect(ask(parts)).rejects.toThrow("no answer");
   });
 
   it("JSON fallback is complete", async () => {

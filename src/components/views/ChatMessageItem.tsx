@@ -1,12 +1,41 @@
+import { Component, type ReactNode } from "react";
 import { AgentTrace, CitedText, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
 import type { ChatMessage } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
-export default function ChatMessageItem({ msg, onShowSources, onFollowUp }: {
+type Props = {
   msg: ChatMessage;
   onShowSources: (chunks: RetrievalResult[]) => void;
   onFollowUp: (question: string) => void;
-}) {
+};
+
+/** Contains a message that fails to render, so one bad answer can't take the conversation down with it. */
+export class MessageBoundary extends Component<{ msg: ChatMessage; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidUpdate(prev: { msg: ChatMessage }) {
+    // A new message (or the finished version of a streaming one) in this slot gets a fresh try.
+    if (this.state.failed && prev.msg !== this.props.msg) this.setState({ failed: false });
+  }
+
+  render() {
+    return this.state.failed ? <WarnNotice>This message could not be displayed.</WarnNotice> : this.props.children;
+  }
+}
+
+export default function ChatMessageItem(props: Props) {
+  return (
+    <MessageBoundary msg={props.msg}>
+      <MessageBody {...props} />
+    </MessageBoundary>
+  );
+}
+
+function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
   return (
     <div style={{
       display: "flex",
@@ -100,7 +129,7 @@ export default function ChatMessageItem({ msg, onShowSources, onFollowUp }: {
                   key={qi}
                   onClick={() => onFollowUp(q)}
                   className="hov"
-                  style={{ display: "block", width: "100%", textAlign: "left", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+                  style={{ display: "block", width: "100%", textAlign: "left", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "var(--font-sans), sans-serif" }}
                 >
                   → {q}
                 </button>
