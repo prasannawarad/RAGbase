@@ -14,7 +14,7 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
   onFiles: (files: File[]) => void;
   onPaste: () => void;
   onRetry: (id: string) => void;
-  onRemove: (id: string) => void;
+  onRemove: (doc: { id: string; name: string }) => void;
   onClearAll: () => void;
 }) {
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -66,7 +66,7 @@ export default function DocumentsView({ docs, summaries, onFiles, onPaste, onRet
               summarizing={summaries.loading}
               onRetry={() => onRetry(doc.id)}
               onSummarize={() => void summaries.summarize(doc.id)}
-              onRemove={() => onRemove(doc.id)}
+              onRemove={() => onRemove(doc)}
             />
           ))}
           <MoreDocuments docs={docs} />

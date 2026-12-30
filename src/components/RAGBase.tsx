@@ -33,6 +33,7 @@ export default function RAGBase() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const openChat = useCallback(() => setView(VIEWS.CHAT), []);
 
   const settings = useRetrievalSettings();
@@ -62,7 +63,10 @@ export default function RAGBase() {
   const openPaste = () => setPasteOpen(true);
   const askClearAll = () => setConfirmClearOpen(true);
 
-  const removeDocument = async (id: string) => {
+  const removeDocument = async () => {
+    if (!removing) return;
+    const { id } = removing;
+    setRemoving(null);
     if (await docs.remove(id)) inspector.forgetDocument(id);
   };
 
@@ -167,7 +171,7 @@ export default function RAGBase() {
                     onFiles={uploadFiles}
                     onPaste={openPaste}
                     onRetry={ingestion.retry}
-                    onRemove={removeDocument}
+                    onRemove={setRemoving}
                     onClearAll={askClearAll}
                   />
                 )}
@@ -205,6 +209,23 @@ export default function RAGBase() {
           onClose={() => setPasteOpen(false)}
         />
       )}
+
+      <Dialog
+        open={removing !== null}
+        title="Remove document?"
+        description={`This permanently deletes "${removing?.name}" and its chunks. It cannot be undone.`}
+        onClose={() => setRemoving(null)}
+        actions={
+          <>
+            <button type="button" className="hov btn-ghost" onClick={() => setRemoving(null)}>
+              Cancel
+            </button>
+            <button type="button" className="hov" style={S.btnDanger} onClick={removeDocument}>
+              Remove
+            </button>
+          </>
+        }
+      />
 
       <Dialog
         open={confirmClearOpen}
