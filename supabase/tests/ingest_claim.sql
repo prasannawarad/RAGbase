@@ -21,6 +21,9 @@ insert into ingest_chunks (document_id, user_id, chunk_index, content)
 -- claimed every row (fixed in 009). The planner picks it on its own for some table statistics.
 set local enable_hashjoin = off;
 set local enable_mergejoin = off;
+set local enable_hashagg = off;
+set local enable_sort = off;
+set local enable_material = off;
 
 do $$
 declare doc constant uuid := 'd4000000-0000-4000-8000-00000000000a';
@@ -59,7 +62,9 @@ do $$ begin
          'T7: re-writing a chunk must not duplicate it';
 end $$;
 
--- Bob cannot see, claim, or plant staging rows in Alice's document
+-- Bob cannot see, claim, change, delete or plant staging rows in Alice's document.
+-- Free every lease first: while rows are leased, even a claim that ignored RLS would return nothing.
+update ingest_chunks set claimed_at = null where document_id = 'd4000000-0000-4000-8000-00000000000a';
 set local request.jwt.claim.sub = 'bbbbbbbb-1111-4000-8000-0000000000b0';
 do $$ begin
   assert (select count(*) from ingest_chunks) = 0, 'T8: Bob sees Alice''s staging rows';
@@ -70,6 +75,34 @@ do $$ begin
   exception when insufficient_privilege then return;
   end;
   raise exception 'T8: Bob planted a staging row in Alice''s document';
+end $$;
+
+-- Unqualified UPDATE / DELETE need no SELECT access, so only the UPDATE / DELETE policies stand in the
+-- way. Each is undone by the inner block's exception, whatever it managed to touch.
+do $$
+declare updated int; deleted int;
+begin
+  begin
+    update ingest_chunks set attempts = 99;
+    get diagnostics updated = row_count;
+    delete from ingest_chunks;
+    get diagnostics deleted = row_count;
+    raise exception using errcode = 'P9999';
+  exception when sqlstate 'P9999' then null;
+  end;
+  assert updated = 0, 'T8: Bob updated Alice''s staging rows';
+  assert deleted = 0, 'T8: Bob deleted Alice''s staging rows';
+end $$;
+
+-- ...nor create a row in his own document that belongs to Alice
+insert into documents (id, user_id, name, chunk_count) values ('d5000000-0000-4000-8000-0000000000b0', auth.uid(), 'bob.txt', 1);
+do $$ begin
+  begin
+    insert into ingest_chunks (document_id, user_id, chunk_index, content)
+      values ('d5000000-0000-4000-8000-0000000000b0', 'aaaaaaaa-1111-4000-8000-00000000a11c', 0, 'gift');
+  exception when insufficient_privilege then return;
+  end;
+  raise exception 'T8: Bob created a staging row owned by Alice';
 end $$;
 
 set local role anon;

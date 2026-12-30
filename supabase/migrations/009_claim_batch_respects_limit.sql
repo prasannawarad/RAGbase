@@ -7,6 +7,7 @@
 -- together. A MATERIALIZED CTE is evaluated exactly once, whatever the plan.
 --
 -- Same signature, so the grants from 007 stay. Requires 007. Safe to re-run.
+-- IMPORTANT: re-running 007 puts the old function back; run this file again afterwards.
 
 create or replace function public.claim_ingest_batch(
   p_document_id uuid,
