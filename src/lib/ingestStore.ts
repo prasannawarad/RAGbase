@@ -3,6 +3,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { toVectorParam } from "@/lib/search";
+import { databaseError } from "@/lib/logger";
 import type { ChunkWrite, DocRow, IngestStore, StagedChunk } from "@/lib/ingestWorker";
 
 /** Stable identity of a document's text, used to make re-uploads idempotent per user. */
@@ -12,8 +13,8 @@ export function contentHash(chunks: string[]): string {
 
 /** Supabase-backed store. `supabase` must be the user-scoped client so RLS applies. */
 export function supabaseIngestStore(supabase: SupabaseClient, userId: string): IngestStore {
-  const fail = (what: string, error: { message: string } | null) => {
-    if (error) throw new Error(`${what}: ${error.message}`);
+  const fail = (what: string, error: { message: string; code?: string } | null) => {
+    if (error) throw databaseError(what, error, `${what}: ${error.message}`);
   };
 
   return {

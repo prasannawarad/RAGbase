@@ -4,7 +4,7 @@ import { guardRequest } from "@/lib/apiGuard";
 import { bumpUserCacheVersion } from "@/lib/cache";
 import { apiError, validate, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
-import { setLogUser } from "@/lib/logger";
+import { databaseError, setLogUser } from "@/lib/logger";
 import { documentIdParamSchema } from "@/lib/api/schemas";
 
 async function deleteDocument(
@@ -24,7 +24,7 @@ async function deleteDocument(
 
   try {
     const { error } = await supabase.from("documents").delete().eq("id", params.data.id);
-    if (error) throw new Error(error.message, { cause: error });
+    if (error) throw databaseError("delete document", error, error.message);
     await bumpUserCacheVersion(user.id);
     return NextResponse.json({ ok: true });
   } catch (e) {

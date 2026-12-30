@@ -119,6 +119,7 @@ export type SerializedError = {
   type?: string;
   provider?: string;
   model?: string;
+  operation?: string;
   cause?: unknown;
   errors?: unknown[];
 };
@@ -165,6 +166,33 @@ function serializeProviderError(e: Record<string, unknown>, info: ProviderInfo):
   };
 }
 
+// --- database errors ---------------------------------------------------------------
+
+/**
+ * Postgres messages quote user values ("Failing row contains (...)"), so database errors are
+ * allowlisted the same way: name, code and operation, never the message or stack.
+ */
+const DATABASE = Symbol.for("ragbase.databaseError");
+
+/**
+ * Build the error to throw for a failed database call. The message still reaches callers that
+ * show it (ingest status, `devDetails`); only the log view is restricted.
+ */
+export function databaseError(operation: string, cause: { code?: string; message?: string } | null, message: string): Error {
+  const error = new Error(message, { cause });
+  Object.defineProperty(error, DATABASE, { value: { operation, code: cause?.code } });
+  return error;
+}
+
+function serializeDatabaseError(code: unknown, operation?: string): SerializedError {
+  return {
+    name: "DatabaseError",
+    message: "database request failed",
+    ...(typeof code === "string" && /^\w{1,32}$/.test(code) && { code }),
+    ...(operation && { operation }),
+  };
+}
+
 /** Safe view of anything thrown: Error instances, PostgREST-style objects, strings. */
 export function serializeError(error: unknown, depth = 0, seen = new WeakSet<object>()): SerializedError {
   if (typeof error !== "object" || error === null) {
@@ -176,6 +204,10 @@ export function serializeError(error: unknown, depth = 0, seen = new WeakSet<obj
   const e = error as Record<string, unknown>;
   const info = (error as { [PROVIDER]?: ProviderInfo })[PROVIDER];
   if (info) return serializeProviderError(e, info);
+  const db = (error as { [DATABASE]?: { operation: string; code?: string } })[DATABASE];
+  if (db) return serializeDatabaseError(db.code, db.operation);
+  // A raw PostgREST error object, as supabase-js returns it.
+  if ("details" in e && "hint" in e) return serializeDatabaseError(e.code);
   const name = typeof e.name === "string" && e.name ? e.name : "Error";
   const rawMessage = typeof e.message === "string" ? e.message : "";
   const out: SerializedError = { name: scrubString(name, 80), message: scrubErrorMessage(name, rawMessage) };
@@ -262,10 +294,11 @@ export function currentRequestContext(): RequestContext | undefined {
   return storage.getStore();
 }
 
-/** Capture the current context for callbacks the runtime invokes from outside it (stream cancel). */
+/** Capture the current context for callbacks the runtime invokes from outside it (stream pull/cancel). */
 export function bindRequestContext(): <T>(fn: () => T) => T {
-  const ctx = storage.getStore();
-  return ctx ? (fn) => storage.run(ctx, fn) : (fn) => fn();
+  // A snapshot of every async store, not only ours: Next's `after()` needs its request scope too.
+  const snapshot = AsyncLocalStorage.snapshot();
+  return (fn) => snapshot(fn);
 }
 
 export function setLogUser(userId: string): void {

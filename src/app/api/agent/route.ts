@@ -84,7 +84,9 @@ async function agent(req: Request) {
       } catch (e) {
         failedSearches++;
         const code = (e as { cause?: { code?: string } } | null)?.cause?.code;
-        logger.warn("agent search failed", { stage, code });
+        // Embedding errors are provider errors, so only status and code are serialized.
+        const err = stage === "embedding" ? markProviderError(e, { provider: "gemini" }) : undefined;
+        logger.warn("agent search failed", { stage, code, err });
         throw e;
       }
     },
@@ -181,7 +183,9 @@ async function agent(req: Request) {
 
         const ms = Date.now() - started;
         trace?.update({ output: { text, rounds: final.round, llmCalls, ms, contextIds: context.map((c) => c.id) } });
-        send({ type: "done", model, rounds: final.round, llmCalls, ms });
+        // A cut-off answer must not look finished: `error` replaces `done` as the last line.
+        if (truncated) send({ type: "error", message: "The answer was cut off before it finished" });
+        else send({ type: "done", model, rounds: final.round, llmCalls, ms });
       } catch (e) {
         outcome = "error";
         void reportError("agent request failed", e);
@@ -210,7 +214,7 @@ async function agent(req: Request) {
 /**
  * Same provider order as /api/chat: groq stream → gemini stream → groq text → gemini text →
  * fixed fallback. A stream that fails *after* emitting text keeps what it sent (no restart,
- * which would duplicate text on the client).
+ * which would duplicate text on the client) and is reported as `truncated`.
  */
 async function streamAnswer(
   prompt: string,

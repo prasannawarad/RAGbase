@@ -15,6 +15,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DocMetadata, VectorDoc } from "@/lib/vectorStore";
 import { tokenize } from "@/lib/tokenizer";
+import { databaseError } from "@/lib/logger";
 
 const EMBEDDING_DIM = 768;
 
@@ -93,7 +94,7 @@ export async function vectorSearch(
     match_count: limit,
     filter_document_id: filterDocumentId ?? null,
   });
-  if (error) throw new Error(`match_chunks: ${error.message}`, { cause: error });
+  if (error) throw databaseError("match_chunks", error, `match_chunks: ${error.message}`);
   return ((data || []) as SearchRow[]).map(mapVectorRow);
 }
 
@@ -111,6 +112,6 @@ export async function hybridSearchDb(
     match_count: topK,
     filter_document_id: filterDocumentId ?? null,
   });
-  if (error) throw new Error(`hybrid_search_chunks: ${error.message}`, { cause: error });
+  if (error) throw databaseError("hybrid_search_chunks", error, `hybrid_search_chunks: ${error.message}`);
   return ((data || []) as SearchRow[]).map(mapHybridRow);
 }

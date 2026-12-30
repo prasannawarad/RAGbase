@@ -4,7 +4,7 @@ import type { VectorDoc } from "@/lib/vectorStore";
 import { tokenize } from "@/lib/tokenizer";
 import { apiError, validate, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
-import { setLogUser } from "@/lib/logger";
+import { databaseError, setLogUser } from "@/lib/logger";
 import { documentIdParamSchema } from "@/lib/api/schemas";
 
 async function getChunks(
@@ -27,7 +27,7 @@ async function getChunks(
       .eq("document_id", documentId)
       .order("chunk_index", { ascending: true });
 
-    if (error) throw new Error(error.message, { cause: error });
+    if (error) throw databaseError("load chunks", error, error.message);
 
     const chunks: VectorDoc[] = (data || []).map((row) => {
       const meta = (row.metadata || {}) as Record<string, unknown>;

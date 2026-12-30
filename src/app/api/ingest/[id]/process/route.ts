@@ -8,7 +8,7 @@ import { requireUser } from "@/lib/auth";
 import { bumpUserCacheVersion } from "@/lib/cache";
 import { embedTexts } from "@/lib/gemini";
 import { mockEmbeddingsForTexts } from "@/lib/embedFallback";
-import { processDocument } from "@/lib/ingestWorker";
+import { processDocument, type IngestStore } from "@/lib/ingestWorker";
 import { supabaseIngestStore } from "@/lib/ingestStore";
 
 // Embedding retries can wait on Gemini's rate limit; leave headroom beyond the worker's 20s budget.
@@ -41,6 +41,23 @@ async function embedForIngest(texts: string[]): Promise<number[][]> {
 }
 
 /**
+ * The worker catches errors from the store and turns them into a retry or a failed document, so
+ * log each one where it happens. `reported` stops the ones it re-throws being logged twice.
+ */
+function logFailures(store: IngestStore, reported: WeakSet<object>): IngestStore {
+  const wrapped = Object.entries(store).map(([operation, fn]) => [
+    operation,
+    (...args: unknown[]) =>
+      (fn as (...a: unknown[]) => Promise<unknown>)(...args).catch((e) => {
+        if (typeof e === "object" && e) reported.add(e);
+        void reportError("ingest: database step failed", e, { operation });
+        throw e;
+      }),
+  ]);
+  return Object.fromEntries(wrapped) as IngestStore;
+}
+
+/**
  * POST /api/ingest/:id/process[?retry=1]
  * Advances ingestion of one document by up to ~20s of work and reports progress. Idempotent and
  * safe to call concurrently or repeatedly: the client calls it until status is indexed | failed.
@@ -58,15 +75,10 @@ async function processIngest(req: Request, context: { params: Promise<{ id: stri
   const params = validate(documentIdParamSchema, await context.params);
   if (!params.ok) return params.response;
 
+  const reported = new WeakSet<object>();
   try {
     const retry = new URL(req.url).searchParams.get("retry") === "1";
-    const store = supabaseIngestStore(supabase, user.id);
-    const writeChunks: typeof store.writeChunks = (doc, rows) =>
-      store.writeChunks(doc, rows).catch((e) => {
-        void reportError("ingest: writing chunks failed", e);
-        throw e;
-      });
-    const result = await processDocument({ ...store, writeChunks }, params.data.id, {
+    const result = await processDocument(logFailures(supabaseIngestStore(supabase, user.id), reported), params.data.id, {
       embed: embedForIngest,
       retry,
     });
@@ -78,7 +90,7 @@ async function processIngest(req: Request, context: { params: Promise<{ id: stri
     if (result.status === "indexed") await bumpUserCacheVersion(user.id);
     return NextResponse.json(result);
   } catch (e) {
-    void reportError("ingestion step failed", e);
+    if (!(typeof e === "object" && e && reported.has(e))) void reportError("ingestion step failed", e);
     return apiError(500, "internal_error", "Ingestion step failed");
   }
 }

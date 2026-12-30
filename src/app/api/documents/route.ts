@@ -4,7 +4,7 @@ import { guardRequest } from "@/lib/apiGuard";
 import { bumpUserCacheVersion } from "@/lib/cache";
 import { apiError, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
-import { setLogUser } from "@/lib/logger";
+import { databaseError, setLogUser } from "@/lib/logger";
 
 function mapRow(row: Record<string, unknown>) {
   const uploaded = row.uploaded_at as string | null;
@@ -36,11 +36,11 @@ async function listDocuments(req: Request) {
       .select("*")
       .order("uploaded_at", { ascending: false });
 
-    if (error) throw new Error(error.message, { cause: error });
+    if (error) throw databaseError("list documents", error, error.message);
 
     const { count, error: chunksError } = await supabase.from("chunks").select("*", { count: "exact", head: true });
 
-    if (chunksError) throw new Error(chunksError.message, { cause: chunksError });
+    if (chunksError) throw databaseError("count chunks", chunksError, chunksError.message);
 
     return NextResponse.json({
       documents: (docs || []).map((r) => mapRow(r as Record<string, unknown>)),
@@ -67,7 +67,7 @@ async function deleteAllDocuments(req: Request) {
       .delete()
       .neq("id", "00000000-0000-0000-0000-000000000000");
 
-    if (error) throw new Error(error.message, { cause: error });
+    if (error) throw databaseError("delete all documents", error, error.message);
 
     await bumpUserCacheVersion(user.id);
     return NextResponse.json({ ok: true });
