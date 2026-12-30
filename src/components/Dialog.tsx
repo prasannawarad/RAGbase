@@ -63,7 +63,7 @@ export default function Dialog({
       >
         <div>
           <h2 className="font-display text-xl font-semibold tracking-tight text-[var(--text-bright)]">{title}</h2>
-          {description && <p className="mt-1 text-sm text-[var(--text)]">{description}</p>}
+          {description && <p className="mt-1 break-words text-sm text-[var(--text)]">{description}</p>}
         </div>
         {children}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">{actions}</div>
