@@ -33,13 +33,17 @@ export function useIngestion({
   const { refresh, patch, syncCount, totalDocuments } = docs;
   /** Documents this tab is already driving, so an upload, a retry and a resume never double up. */
   const drivingRef = useRef<Set<string>>(new Set());
+  /** An upload is running. Its document is listed before its text is fully staged, so nothing is resumed meanwhile. */
+  const uploadingRef = useRef(false);
 
   // Resume documents left unfinished (tab closed or reloaded mid-upload). Asks the server each time the list
   // is synced instead of scanning the loaded rows: an unfinished document can be on a page nobody has opened.
+  // Every upload ends with a refresh, so whatever is skipped while one runs is picked up right after it.
   useEffect(() => {
-    if (!syncCount) return;
+    if (!syncCount || uploadingRef.current) return;
     fetchUnfinishedDocuments()
       .then((unfinished) => {
+        if (uploadingRef.current) return;
         for (const { id } of unfinished) {
           if (drivingRef.current.has(id)) continue;
           drivingRef.current.add(id);
@@ -64,6 +68,7 @@ export function useIngestion({
   const addLog = (msg: string) => setLog((prev) => [...prev, { time: new Date().toLocaleTimeString(), msg }]);
 
   const processDocuments = async (texts: SourceText[]) => {
+    uploadingRef.current = true;
     setProcessing(true);
     setLog([]);
 
@@ -121,6 +126,7 @@ export function useIngestion({
       setProgress(92);
       setStep("Finalizing…");
       let list;
+      uploadingRef.current = false;
       try {
         list = await refresh();
       } catch (err) {
@@ -145,6 +151,7 @@ export function useIngestion({
       addLog(`ERROR: ${message}`);
       onError("Processing failed: " + message);
       setProcessing(false);
+      uploadingRef.current = false;
       // Show what did get stored, including the failed document and its Retry button.
       refresh().catch((e) => console.error("[API /api/documents] refresh after failed upload", e));
     }
