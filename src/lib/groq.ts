@@ -1,4 +1,5 @@
 import Groq from "groq-sdk";
+import { markProviderError } from "./logger";
 
 // Overridable because Groq free-tier token budgets are per-model — switching
 // models is the only way to keep working after one model's daily quota is spent.
@@ -17,8 +18,15 @@ function getApiKey(): string {
 }
 
 function getClient(): Groq {
-  return new Groq({ apiKey: getApiKey() });
+  // logLevel off: the SDK otherwise prints raw response data it cannot parse.
+  return new Groq({ apiKey: getApiKey(), logLevel: "off" });
 }
+
+/** Mark everything that can carry provider text; see markProviderError. */
+const fromProvider = (e: unknown) => markProviderError(e, { provider: "groq", model: MODEL });
+const rethrow = (e: unknown): never => {
+  throw fromProvider(e);
+};
 
 /**
  * Text generation via Groq (Llama 3.3 70B).
@@ -33,7 +41,7 @@ export async function generateText(
     messages: [{ role: "user", content: prompt }],
     temperature: options?.temperature ?? 0.3,
     max_completion_tokens: options?.maxOutputTokens ?? 3000,
-  });
+  }).catch(rethrow);
   return completion.choices[0]?.message?.content ?? "";
 }
 
@@ -51,20 +59,26 @@ export async function openGroqChatTextStream(
     temperature: options?.temperature ?? 0.3,
     max_completion_tokens: options?.maxOutputTokens ?? 3000,
     stream: true,
-  });
+  }).catch(rethrow);
 
   const encoder = new TextEncoder();
+  let cancelled = false;
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
         for await (const chunk of stream) {
           const delta = chunk.choices[0]?.delta?.content ?? "";
-          if (delta) controller.enqueue(encoder.encode(delta));
+          if (delta && !cancelled) controller.enqueue(encoder.encode(delta));
         }
-        controller.close();
+        if (!cancelled) controller.close();
       } catch (e) {
-        controller.error(e instanceof Error ? e : new Error(String(e)));
+        if (!cancelled) controller.error(fromProvider(e));
       }
+    },
+    // Client went away: abort the request, even if Groq is currently sending nothing.
+    cancel() {
+      cancelled = true;
+      stream.controller.abort();
     },
   });
 }

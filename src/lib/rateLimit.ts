@@ -2,6 +2,7 @@ import "server-only";
 
 import { Ratelimit } from "@upstash/ratelimit";
 import { getRedis, withTimeout } from "@/lib/redis";
+import { logger } from "@/lib/logger";
 
 /**
  * Rate limiting with two backends behind one function:
@@ -72,7 +73,7 @@ export async function rateLimit(key: string, limit: number, windowMs: number): P
       const r = await withTimeout(rl.limit(key));
       return { ok: r.success, retryAfter: r.success ? 0 : Math.max(1, Math.ceil((r.reset - Date.now()) / 1000)) };
     } catch (e) {
-      console.warn("[rateLimit] Redis failed or timed out, using in-memory limiter:", e instanceof Error ? e.message : e);
+      logger.warn("rate limiter: Redis failed or timed out, using in-memory limiter", { err: e });
     }
   }
   return memoryHit(key, limit, windowMs);
