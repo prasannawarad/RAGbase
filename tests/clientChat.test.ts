@@ -79,7 +79,7 @@ describe("chat stream", () => {
   const text = { "X-Chat-Stream": "1", "Content-Type": "text/plain; charset=utf-8" };
   const ask = (parts: string[], broken = false) => {
     stream(parts, { broken, headers: text });
-    return consumeRagChatResponse("p", () => {});
+    return consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {});
   };
 
   it("normal end: complete, no notice", async () => {
@@ -113,6 +113,6 @@ describe("chat stream", () => {
 
   it("JSON fallback is complete", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: `Hi ${META}` })));
-    expect((await consumeRagChatResponse("p", () => {})).interrupted).toBe(false);
+    expect((await consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {})).interrupted).toBe(false);
   });
 });

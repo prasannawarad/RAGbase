@@ -1,5 +1,7 @@
 import { generateText as generateGroq } from "@/lib/groq";
 import { generateText as generateGemini } from "@/lib/gemini";
+import { isolatedPrompt } from "@/lib/llmSecurity/prompt";
+import { logger } from "@/lib/logger";
 import type { VectorDoc } from "@/lib/vectorStore";
 
 /** How many candidates to pull from first-stage retrieval when reranking. */
@@ -8,6 +10,13 @@ export function rerankCandidateCount(topK: number): number {
 }
 
 const MAX_PASSAGE_CHARS = 600;
+/** Reasoning models spend hidden tokens first and return nothing under a small cap. */
+const LLM_OPTIONS = { temperature: 0, maxOutputTokens: 1024 };
+
+const RERANK_INSTRUCTIONS = `You are a retrieval reranker. Rank the user's numbered passages by how useful each is for answering the question. Judge only relevance to THIS question; ignore writing quality.
+
+Respond ONLY with JSON listing ALL passage indices from most to least relevant:
+{"ranking": [3, 0, 7, ...]}`;
 
 /**
  * Listwise LLM rerank: first-stage retrieval optimizes recall (many
@@ -21,27 +30,22 @@ export async function rerankDocs(
 ): Promise<VectorDoc[]> {
   if (docs.length <= topK) return docs.slice(0, topK);
 
-  const passages = docs
-    .map((d, i) => `[${i}] ${d.text.slice(0, MAX_PASSAGE_CHARS)}`)
-    .join("\n\n");
-
-  const prompt = `You are a retrieval reranker. Rank the passages below by how useful each is for answering the question. Judge only relevance to THIS question; ignore writing quality.
-
-Question: "${query}"
-
-Passages:
-${passages}
-
-Respond ONLY with JSON listing ALL passage indices from most to least relevant:
-{"ranking": [3, 0, 7, ...]}`;
+  const prompt = isolatedPrompt(
+    RERANK_INSTRUCTIONS,
+    (quote) =>
+      `Question:\n${quote(query)}\n\nPassages:\n` +
+      docs.map((d, i) => `[${i}]\n${quote(d.text.slice(0, MAX_PASSAGE_CHARS))}`).join("\n\n") +
+      "\n\nRespond ONLY with the JSON."
+  );
 
   let raw: string;
   try {
-    raw = await generateGroq(prompt, { temperature: 0, maxOutputTokens: 500 });
+    raw = await generateGroq(prompt, LLM_OPTIONS);
   } catch {
     try {
-      raw = await generateGemini(prompt, { temperature: 0, maxOutputTokens: 500 });
-    } catch {
+      raw = await generateGemini(prompt, LLM_OPTIONS);
+    } catch (err) {
+      logger.warn("rerank skipped: all providers failed", { err });
       return docs.slice(0, topK);
     }
   }
@@ -49,7 +53,7 @@ Respond ONLY with JSON listing ALL passage indices from most to least relevant:
   try {
     const cleaned = raw.replace(/```json|```/g, "").trim();
     const parsed = JSON.parse(cleaned) as { ranking?: unknown };
-    if (!Array.isArray(parsed.ranking)) return docs.slice(0, topK);
+    if (!Array.isArray(parsed.ranking)) throw new Error("no ranking");
 
     const seen = new Set<number>();
     const ordered: VectorDoc[] = [];
@@ -65,6 +69,7 @@ Respond ONLY with JSON listing ALL passage indices from most to least relevant:
     });
     return ordered.slice(0, topK);
   } catch {
+    logger.warn("rerank skipped: unusable model output");
     return docs.slice(0, topK);
   }
 }

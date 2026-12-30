@@ -1,4 +1,5 @@
 import { logger, markProviderError } from "./logger";
+import type { LlmPrompt } from "./llmSecurity/prompt";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -92,11 +93,16 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   return results;
 }
 
+const toContents = (prompt: LlmPrompt) => ({
+  systemInstruction: { parts: [{ text: prompt.system }] },
+  contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+});
+
 /**
  * Text generation via Gemini (non-streaming).
  */
 export async function generateText(
-  prompt: string,
+  prompt: LlmPrompt,
   options?: { temperature?: number; maxOutputTokens?: number }
 ): Promise<string> {
   const apiKey = getApiKey();
@@ -110,7 +116,7 @@ export async function generateText(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        ...toContents(prompt),
         generationConfig: {
           temperature: options?.temperature ?? 0.3,
           maxOutputTokens: options?.maxOutputTokens ?? 3000,
@@ -204,7 +210,7 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
  * Throws if the HTTP request fails so callers can fall back to {@link generateText}.
  */
 export async function openGeminiChatTextStream(
-  prompt: string,
+  prompt: LlmPrompt,
   options?: { temperature?: number; maxOutputTokens?: number }
 ): Promise<ReadableStream<Uint8Array>> {
   const apiKey = getApiKey();
@@ -214,7 +220,7 @@ export async function openGeminiChatTextStream(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
+      ...toContents(prompt),
       generationConfig: {
         temperature: options?.temperature ?? 0.3,
         maxOutputTokens: options?.maxOutputTokens ?? 3000,

@@ -14,6 +14,7 @@
  */
 
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import type { LlmPrompt } from "@/lib/llmSecurity/prompt";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 import {
   AGENT_LIMITS,
@@ -30,7 +31,7 @@ export type AgentDeps = {
   /** One search query → ranked results for the calling user (RLS-scoped in production). */
   search: (query: string) => Promise<RetrievalResult[]>;
   /** Small JSON-producing LLM call. `name` labels the step for tracing. */
-  llm: (name: "plan" | "grade", prompt: string) => Promise<string>;
+  llm: (name: "plan" | "grade", prompt: LlmPrompt) => Promise<string>;
 };
 
 export type AgentStep =

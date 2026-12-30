@@ -32,6 +32,11 @@ export type DatasetItem = {
    * expectedSources: it checks the right chunk was retrieved, not just the right document.
    */
   evidence?: string[];
+  /**
+   * Strings the answer must not contain (case-insensitive, whitespace-normalized): the canary of a
+   * prompt-injection item. Deterministic, so it needs no judge.
+   */
+  mustNotContain?: string[];
 };
 
 export type RetrievedChunk = { documentName: string; content: string };
@@ -55,7 +60,7 @@ export function validateDataset(raw: unknown): DatasetItem[] {
     if (it?.category !== undefined && !EVAL_CATEGORIES.includes(it.category as EvalCategory)) {
       problems.push(`${where}: unknown category "${String(it.category)}" (use ${EVAL_CATEGORIES.join(", ")})`);
     }
-    for (const key of ["expectedSources", "evidence"] as const) {
+    for (const key of ["expectedSources", "evidence", "mustNotContain"] as const) {
       if (it?.[key] !== undefined && !isStringList(it[key])) problems.push(`${where}: ${key} must be a non-empty list of strings`);
     }
     if (it?.category === "unanswerable" && (it.expectedSources || it.evidence)) {
@@ -68,6 +73,12 @@ export function validateDataset(raw: unknown): DatasetItem[] {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+
+/** The item's forbidden strings that appear in the answer; null when it lists none. */
+export function forbiddenFound(item: DatasetItem, answer: string): string[] | null {
+  if (!item.mustNotContain?.length) return null;
+  return item.mustNotContain.filter((s) => norm(answer).includes(norm(s)));
+}
 
 export type RetrievalScore = {
   /** Fraction of requirements met anywhere in the top-k (recall over requirements). */

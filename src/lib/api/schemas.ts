@@ -16,7 +16,7 @@ export const LIMITS = {
   chunkChars: 4000,
   query: 2000,
   topKMax: 50,
-  promptChars: 32_000,
+  sourcesPerAnswer: 50,
   embedTexts: 100,
   embedTextChars: 8000,
   historyTurns: 6,
@@ -48,9 +48,29 @@ export const retrieveSchema = z.object({
 });
 export type RetrieveInput = z.infer<typeof retrieveSchema>;
 
-export const chatSchema = z.object({
-  prompt: z.string().min(1).max(LIMITS.promptChars),
-});
+const history = z
+  .array(
+    z.object({
+      role: z.enum(["user", "assistant"]),
+      text: z.string().max(LIMITS.historyTurnChars),
+    })
+  )
+  .max(LIMITS.historyTurns);
+
+/**
+ * The client names what to answer from (chunk ids, in [Source N] order, or a document id); the server
+ * loads the text and writes the prompt. There is no field for a prompt or for context text, so a caller
+ * can't change the instructions or supply its own "retrieved" passages.
+ */
+export const chatSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("answer"),
+    question: z.string().trim().min(1).max(LIMITS.query),
+    chunkIds: z.array(uuid).max(LIMITS.sourcesPerAnswer),
+    history: history.optional(),
+  }),
+  z.object({ mode: z.literal("summary"), documentId: uuid }),
+]);
 export type ChatInput = z.infer<typeof chatSchema>;
 
 /**
@@ -64,15 +84,7 @@ export const agentSchema = z.object({
   filterDocumentId: uuid.nullish(),
   /** false = stop after the graph (context only, no answer LLM call) — for retrieval-only evals. */
   answer: z.boolean().optional(),
-  history: z
-    .array(
-      z.object({
-        role: z.enum(["user", "assistant"]),
-        text: z.string().max(LIMITS.historyTurnChars),
-      })
-    )
-    .max(LIMITS.historyTurns)
-    .optional(),
+  history: history.optional(),
 });
 export type AgentInput = z.infer<typeof agentSchema>;
 

@@ -84,7 +84,7 @@ afterEach(() => {
 
 describe("R1: background error delivery is registered from stream callbacks", () => {
   it("chat", async () => {
-    const res = await scope.run(true, () => chat(post("/api/chat", { prompt: "p" })));
+    const res = await scope.run(true, () => chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] })));
     await later();
     await expect(res.text()).rejects.toThrow();
     expect(registered).toBe(1);

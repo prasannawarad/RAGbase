@@ -50,7 +50,7 @@ afterEach(() => {
 
 const askAgent = () =>
   consumeAgentResponse({ question: "q", topK: 3, useHybrid: true, history: [] }, { step() {}, context() {}, delta() {} });
-const askChat = () => consumeRagChatResponse("q", () => {});
+const askChat = () => consumeRagChatResponse({ question: "q", chunkIds: [], history: [] }, () => {});
 
 it.each([
   ["agent", askAgent],

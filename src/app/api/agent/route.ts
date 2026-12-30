@@ -1,5 +1,5 @@
 import { buildAgentGraph, type AgentDeps, type AgentStateType } from "@/lib/agent/graph";
-import { buildAnswerPrompt, selectContext } from "@/lib/agent/prompts";
+import { selectContext } from "@/lib/agent/prompts";
 import { encodeEvent, type AgentEvent } from "@/lib/agent/events";
 import { generateText as generateGroq, openGroqChatTextStream, groqModelName } from "@/lib/groq";
 import { generateText as generateGemini, openGeminiChatTextStream, GEMINI_TEXT_MODEL } from "@/lib/gemini";
@@ -13,6 +13,9 @@ import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
 import { deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { agentSchema } from "@/lib/api/schemas";
+import { buildAnswerPrompt, fitContext, numberSources } from "@/lib/llmSecurity/answer";
+import { createAnswerFilter } from "@/lib/llmSecurity/answerFilter";
+import type { LlmPrompt } from "@/lib/llmSecurity/prompt";
 
 /**
  * POST /api/agent — corrective-RAG agent (see `src/lib/agent/graph.ts`).
@@ -66,6 +69,7 @@ async function agent(req: Request) {
   });
   let llmCalls = 0;
   let failedSearches = 0;
+  let droppedCitations = 0;
 
   const deps: AgentDeps = {
     // Embedding failure throws (counted as a failed search) instead of falling back to mock
@@ -126,6 +130,7 @@ async function agent(req: Request) {
       llmCalls,
       mode: wantAnswer ? "stream" : "context-only",
       ...(failedSearches > 0 && { failedSearches }),
+      ...(droppedCitations > 0 && { droppedCitations }),
     });
 
   const onDisconnect = () => {
@@ -160,7 +165,7 @@ async function agent(req: Request) {
         if (!final) throw new Error("agent produced no state");
 
         // Same chunk budget as one-shot RAG (topK), so A/B evals compare selection, not volume.
-        const context = selectContext(final.chunks, final.relevantIds, topK);
+        const context = fitContext(selectContext(final.chunks, final.relevantIds, topK));
         send({ type: "context", results: context });
 
         if (!wantAnswer) {
@@ -170,13 +175,16 @@ async function agent(req: Request) {
           return;
         }
 
-        const prompt = buildAnswerPrompt(question, context, history);
+        const sources = numberSources(context);
+        const prompt = buildAnswerPrompt(question, sources, history);
         const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
-        const { model, text, truncated } = await streamAnswer(prompt, answerOpts, groqModel, abort.signal, {
+        const answer = await streamAnswer(prompt, answerOpts, groqModel, sources.map((s) => s.n), abort.signal, {
           delta: (t) => send({ type: "delta", text: t }),
           // Known as soon as a provider answers, so an abort mid-answer can still name it.
           provider: (m) => (provider = providerOf(m)),
         });
+        const { model, text, truncated } = answer;
+        droppedCitations = answer.droppedCitations;
         if (truncated || model === "fallback") outcome = "error";
         llmCalls++;
         trace?.generation({ name: "answer", input: prompt, model, output: text, endTime: new Date() });
@@ -214,22 +222,31 @@ async function agent(req: Request) {
 /**
  * Same provider order as /api/chat: groq stream → gemini stream → groq text → gemini text →
  * fixed fallback. A stream that fails *after* emitting text keeps what it sent (no restart,
- * which would duplicate text on the client) and is reported as `truncated`.
+ * which would duplicate text on the client) and is reported as `truncated`. `text` is what the client
+ * was sent, after the citation and metadata checks.
  */
 async function streamAnswer(
-  prompt: string,
+  prompt: LlmPrompt,
   opts: { temperature: number; maxOutputTokens: number },
   groqModel: string,
+  allowedSources: number[],
   signal: AbortSignal,
   on: { delta: (t: string) => void; provider: (model: string) => void }
-): Promise<{ model: string; text: string; truncated?: boolean }> {
+): Promise<{ model: string; text: string; truncated?: boolean; droppedCitations: number }> {
   const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
     [groqModel, () => openGroqChatTextStream(prompt, opts)],
     [GEMINI_TEXT_MODEL, () => openGeminiChatTextStream(prompt, opts)],
   ];
   for (const [model, open] of streams) {
     let text = "";
-    if (signal.aborted) return { model, text };
+    const filter = createAnswerFilter(allowedSources);
+    const emit = (t: string) => {
+      if (!t) return;
+      text += t;
+      on.delta(t);
+    };
+    const result = () => ({ model, text, droppedCitations: filter.droppedCitations });
+    if (signal.aborted) return result();
     try {
       const reader = (await open()).getReader();
       on.provider(model);
@@ -240,19 +257,16 @@ async function streamAnswer(
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        const t = dec.decode(value, { stream: true });
-        if (t) {
-          text += t;
-          on.delta(t);
-        }
+        emit(filter.push(dec.decode(value, { stream: true })));
       }
-      if (text) return { model, text };
+      if (!signal.aborted) emit(filter.push(dec.decode()) + filter.end());
+      if (text || signal.aborted) return result();
     } catch (e) {
-      if (signal.aborted) return { model, text };
+      if (signal.aborted) return result();
       if (text) {
         const failure = markProviderError(e, { provider: providerOf(model), model });
         void reportError("agent answer stream failed mid-response", failure);
-        return { model, text, truncated: true };
+        return { ...result(), truncated: true };
       }
       logger.warn("agent answer stream failed", { model, err: e });
     }
@@ -262,13 +276,14 @@ async function streamAnswer(
     [GEMINI_TEXT_MODEL, () => generateGemini(prompt, opts)],
   ];
   for (const [model, gen] of texts) {
-    if (signal.aborted) return { model, text: "" };
+    if (signal.aborted) return { model, text: "", droppedCitations: 0 };
     try {
-      const text = (await gen()).trim();
+      const filter = createAnswerFilter(allowedSources);
+      const text = (filter.push((await gen()).trim()) + filter.end()).trim();
       if (text) {
         on.provider(model);
         on.delta(text);
-        return { model, text };
+        return { model, text, droppedCitations: filter.droppedCitations };
       }
     } catch (e) {
       logger.warn("agent answer generateText failed", { model, err: e });
@@ -277,7 +292,7 @@ async function streamAnswer(
   void reportError("agent: all providers failed", new Error("all providers failed"));
   on.provider("fallback");
   on.delta(FALLBACK_TEXT);
-  return { model: "fallback", text: FALLBACK_TEXT };
+  return { model: "fallback", text: FALLBACK_TEXT, droppedCitations: 0 };
 }
 
 export const POST = withRoute("/api/agent", agent);

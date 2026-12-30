@@ -1,27 +1,27 @@
 import { createEventDecoder, describeStep } from "@/lib/agent/events";
 import { readJsonOnce } from "@/lib/client/http";
+import type { ChatTurn } from "@/lib/client/prompts";
 import type { DocSummary } from "@/lib/client/types";
 import { parseAnswerMetadata } from "@/lib/llmSecurity/metadata";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
-type ChatApiResponse =
-  | { mode: "text"; text: string }
-  | ({ mode: "summary" } & DocSummary);
+/** What /api/chat answers from: the server loads these chunks and numbers them [Source N] in this order. */
+export type ChatQuestion = { question: string; chunkIds: string[]; history: ChatTurn[] };
 
-/** JSON responses only (e.g. document summary). RAG chat uses streaming text from /api/chat. */
-export async function fetchChatJson(prompt: string): Promise<ChatApiResponse> {
+/** Document summary: plain JSON. RAG chat uses streaming text from the same endpoint. */
+export async function fetchSummary(documentId: string): Promise<DocSummary> {
   let res: Response;
   try {
     res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ mode: "summary", documentId }),
     });
   } catch (e) {
     console.error("[API /api/chat] (JSON) network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
-  const { parsed: data, parseError } = await readJsonOnce<{ error?: string } & ChatApiResponse>(res);
+  const { parsed: data, parseError } = await readJsonOnce<{ error?: string; mode?: string } & DocSummary>(res);
   if (parseError || data === null) {
     console.error("[API /api/chat] (JSON) invalid JSON", res.status);
     throw new Error(`Chat request failed (${res.status})`);
@@ -31,7 +31,9 @@ export async function fetchChatJson(prompt: string): Promise<ChatApiResponse> {
     console.error("[API /api/chat] (JSON)", res.status, msg);
     throw new Error(msg);
   }
-  return data as ChatApiResponse;
+  if (data.mode !== "summary") throw new Error("Unexpected summary response");
+  const { mode: _mode, ...summary } = data;
+  return summary;
 }
 
 /** The part of a raw answer the user sees: the trailing metadata block is hidden, even half-written. */
@@ -56,7 +58,7 @@ function withMetadata(raw: string, interrupted: boolean): string {
  * text arrived, that text is kept and marked `interrupted`; a response with no text throws, however it ended.
  */
 export async function consumeRagChatResponse(
-  prompt: string,
+  ask: ChatQuestion,
   onDelta: (displayText: string) => void
 ): Promise<{ raw: string; interrupted: boolean }> {
   let res: Response;
@@ -64,7 +66,7 @@ export async function consumeRagChatResponse(
     res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ mode: "answer", ...ask }),
     });
   } catch (e) {
     console.error("[API /api/chat] (stream) network:", e);
@@ -126,7 +128,7 @@ export async function consumeRagChatResponse(
  * text followed by `error`, a broken connection or silence is kept and marked `interrupted`; no text throws.
  */
 export async function consumeAgentResponse(
-  body: { question: string; topK: number; useHybrid: boolean; history: { role: "user" | "assistant"; text: string }[] },
+  body: { question: string; topK: number; useHybrid: boolean; history: ChatTurn[] },
   on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void }
 ): Promise<{ raw: string; context: RetrievalResult[]; interrupted: boolean }> {
   let res: Response;

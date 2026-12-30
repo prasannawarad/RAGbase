@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth", () => ({ requireUser: async () => ({ ok: true, supabase: {}, user: { id: "user-1" } }) }));
+vi.mock("@/lib/api/documents", () => ({ getDocument: async () => ({ text: "doc" }) }));
 vi.mock("@/lib/groq", () => ({ groqModelName: () => "groq-m", generateText: m.groq, openGroqChatTextStream: m.groqStream }));
 vi.mock("@/lib/gemini", () => ({ GEMINI_TEXT_MODEL: "gemini-m", generateText: m.gemini, openGeminiChatTextStream: m.geminiStream }));
 vi.mock("@/lib/embedCache", () => ({ embedQueryCached: m.embed }));
@@ -95,7 +96,7 @@ describe("agent completion line", () => {
 describe("chat", () => {
   it("I1: a mid-stream provider error leaks nothing and still reads as truncated", async () => {
     m.groqStream.mockImplementation(async () => stream(new Error("echo: PRIVATE SENTENCE")));
-    const res = await chat(post("/api/chat", { prompt: "p" }));
+    const res = await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] }));
     await expect(res.text()).rejects.toThrow("upstream stream failed");
     expect(lines.join()).not.toContain("PRIVATE");
     expect(completion()).toMatchObject({ outcome: "error", provider: "groq" });
@@ -104,7 +105,7 @@ describe("chat", () => {
   it("M5: a summary that falls back to Gemini logs the Groq failure", async () => {
     m.groq.mockRejectedValue(new Error("quota"));
     m.gemini.mockResolvedValue('{"summary":"s"}');
-    await chat(post("/api/chat", { prompt: "Summarize this document. Respond ONLY in JSON" }));
+    await chat(post("/api/chat", { mode: "summary", documentId: "11111111-1111-4111-8111-111111111111" }));
     expect(records().some((r) => r.level === "warn" && r.msg === "summary: groq failed")).toBe(true);
   });
 
@@ -113,7 +114,7 @@ describe("chat", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     m.groqStream.mockImplementation(async () => stream(new Error("x")));
     const started = Date.now();
-    await expect((await chat(post("/api/chat", { prompt: "p" }))).text()).rejects.toThrow();
+    await expect((await chat(post("/api/chat", { mode: "answer", question: "p", chunkIds: [] }))).text()).rejects.toThrow();
     expect(Date.now() - started).toBeLessThan(500);
     expect(completion().durationMs).toBeLessThan(500);
   });

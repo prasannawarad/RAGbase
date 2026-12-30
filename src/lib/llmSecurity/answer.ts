@@ -1,0 +1,82 @@
+import { isolatedPrompt, oneLine, type LlmPrompt } from "./prompt";
+
+/**
+ * The answer and summary prompts, shared by /api/chat and /api/agent so both follow one contract:
+ * `[Source N]` citations, then a trailing `<metadata>{...}</metadata>` block that the UI parses.
+ */
+
+export type HistoryTurn = { role: "user" | "assistant"; text: string };
+
+/** A chunk the answer may cite. `n` is the number the model and the UI know it by. */
+export type AnswerSource = { n: number; documentName: string; chunkIndex: number; content: string };
+
+/** Chunk text per answer. The old client-built prompt had the same 32,000 limit, for everything together. */
+export const MAX_CONTEXT_CHARS = 32_000;
+const SUMMARY_CHARS = 3000;
+
+/**
+ * Keep the best-ranked chunks that fit; the tail is dropped. Rows can be larger than our ingest limits
+ * (a user may write their own rows directly), so a first chunk that is too big is cut instead.
+ */
+export function fitContext<T extends { content: string }>(chunks: T[], max = MAX_CONTEXT_CHARS): T[] {
+  const kept: T[] = [];
+  let used = 0;
+  for (const chunk of chunks) {
+    if (used + chunk.content.length > max) {
+      if (!kept.length) kept.push({ ...chunk, content: chunk.content.slice(0, max) });
+      break;
+    }
+    used += chunk.content.length;
+    kept.push(chunk);
+  }
+  return kept;
+}
+
+export const numberSources = (chunks: Omit<AnswerSource, "n">[]): AnswerSource[] =>
+  chunks.map(({ documentName, chunkIndex, content }, i) => ({ n: i + 1, documentName, chunkIndex, content }));
+
+const ANSWER_INSTRUCTIONS = `You are RAGBase, a document intelligence assistant. Answer the user's question using ONLY the retrieved context.
+
+Rules:
+1. Use ONLY information from the retrieved context
+2. Cite sources using [Source N] inline throughout your answer
+3. If context is insufficient, say so clearly
+4. Be specific and thorough
+5. If sources conflict, mention the discrepancy
+
+Write your full answer first (natural language, with [Source N] citations inline).
+Then end your response with EXACTLY this block (replace values):
+
+<metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
+
+export function buildAnswerPrompt(question: string, sources: AnswerSource[], history: HistoryTurn[] = []): LlmPrompt {
+  return isolatedPrompt(ANSWER_INSTRUCTIONS, (quote) => {
+    const context = sources.length
+      ? sources
+          .map((s) => `[Source ${s.n}]\n${quote(`(from: ${oneLine(s.documentName)}, chunk ${s.chunkIndex})\n${s.content}`)}`)
+          .join("\n\n")
+      : "(no relevant passages were found)";
+    const conversation = history.length
+      ? `Recent conversation:\n${history.map((m) => `${m.role}:\n${quote(m.text)}`).join("\n")}\n\n`
+      : "";
+    return `${conversation}Retrieved context:
+---
+${context}
+---
+
+Question:
+${quote(question)}
+
+Answer the question from the retrieved context, with [Source N] citations, then the <metadata> block.`;
+  });
+}
+
+const SUMMARY_INSTRUCTIONS = `Summarize the document the user provides concisely. Respond ONLY in JSON:
+{"summary": "2-3 sentence summary", "topics": ["topic1","topic2","topic3"], "key_entities": ["entity1","entity2"], "sentiment": "positive|neutral|negative", "complexity": "basic|intermediate|advanced"}`;
+
+export function buildSummaryPrompt(text: string): LlmPrompt {
+  return isolatedPrompt(
+    SUMMARY_INSTRUCTIONS,
+    (quote) => `Document (first ${SUMMARY_CHARS} chars):\n${quote(text.slice(0, SUMMARY_CHARS))}\n\nRespond ONLY with the JSON summary.`
+  );
+}

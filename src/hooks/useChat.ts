@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { consumeAgentResponse, consumeRagChatResponse, parseStreamedResponse } from "@/lib/client/chat";
 import { errorToMessage } from "@/lib/client/http";
-import { buildRagPrompt, messageText } from "@/lib/client/prompts";
+import { recentTurns } from "@/lib/client/prompts";
 import { fetchRetrieve } from "@/lib/client/retrieve";
 import type { ChatMessage, FinalMessage, QueryLogEntry, StreamingMessage } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
@@ -42,7 +42,7 @@ export function useChat({
     const question = input.trim();
     const { topK, similarityThreshold, useHybridSearch, useRerank, useRewrite, useAgent } = settings;
     const searchMode = useHybridSearch ? "hybrid" : "vector";
-    const history = messages.slice(-6);
+    const history = recentTurns(messages);
     const streamId = `stream_${Date.now()}`;
 
     const startStream = (agentSteps?: string[]) =>
@@ -85,7 +85,7 @@ export function useChat({
             question,
             topK,
             useHybrid: useHybridSearch,
-            history: history.map((m) => ({ role: m.role, text: messageText(m).slice(0, 4000) })).filter((m) => m.text),
+            history,
           },
           {
             step: (line) => {
@@ -114,9 +114,9 @@ export function useChat({
           (r) => ((useHybridSearch ? r.vectorScore : r.score) ?? 0) >= similarityThreshold
         );
         setSources(results);
-        const prompt = buildRagPrompt(question, results, history, useHybridSearch);
         startStream();
-        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(prompt, (streamText) => patchStream({ streamText })));
+        const ask = { question, chunkIds: results.map((r) => r.id), history };
+        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(ask, (streamText) => patchStream({ streamText })));
       }
 
       const { answer, metadata } = parseStreamedResponse(fullRaw);

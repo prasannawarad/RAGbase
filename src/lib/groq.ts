@@ -1,5 +1,6 @@
 import Groq from "groq-sdk";
 import { markProviderError } from "./logger";
+import type { LlmPrompt } from "./llmSecurity/prompt";
 
 // Overridable because Groq free-tier token budgets are per-model — switching
 // models is the only way to keep working after one model's daily quota is spent.
@@ -28,17 +29,22 @@ const rethrow = (e: unknown): never => {
   throw fromProvider(e);
 };
 
+const toMessages = (prompt: LlmPrompt) => [
+  { role: "system" as const, content: prompt.system },
+  { role: "user" as const, content: prompt.user },
+];
+
 /**
  * Text generation via Groq (Llama 3.3 70B).
  */
 export async function generateText(
-  prompt: string,
+  prompt: LlmPrompt,
   options?: { temperature?: number; maxOutputTokens?: number }
 ): Promise<string> {
   const groq = getClient();
   const completion = await groq.chat.completions.create({
     model: MODEL,
-    messages: [{ role: "user", content: prompt }],
+    messages: toMessages(prompt),
     temperature: options?.temperature ?? 0.3,
     max_completion_tokens: options?.maxOutputTokens ?? 3000,
   }).catch(rethrow);
@@ -49,13 +55,13 @@ export async function generateText(
  * Streaming chat: returns UTF-8 text delta chunks (same shape as {@link openGeminiChatTextStream}).
  */
 export async function openGroqChatTextStream(
-  prompt: string,
+  prompt: LlmPrompt,
   options?: { temperature?: number; maxOutputTokens?: number }
 ): Promise<ReadableStream<Uint8Array>> {
   const groq = getClient();
   const stream = await groq.chat.completions.create({
     model: MODEL,
-    messages: [{ role: "user", content: prompt }],
+    messages: toMessages(prompt),
     temperature: options?.temperature ?? 0.3,
     max_completion_tokens: options?.maxOutputTokens ?? 3000,
     stream: true,

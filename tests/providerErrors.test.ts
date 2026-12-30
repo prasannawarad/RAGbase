@@ -53,6 +53,8 @@ function stubFetch(provider: () => Response | Promise<Response>) {
   }));
 }
 
+const PROMPT = { system: "s", user: "p" };
+
 async function record(promise: Promise<unknown>) {
   const error = await promise.then(() => { throw new Error("expected a rejection"); }, (e: unknown) => e);
   logger.warn("provider failed", { err: error });
@@ -67,7 +69,7 @@ describe("provider errors carry only allowlisted fields", () => {
   it("groq request", async () => {
     stubFetch(() => new Response("{}"));
     create.mockRejectedValue(sdkError());
-    const err = await record(groq("p"));
+    const err = await record(groq(PROMPT));
     expect(err).toEqual({
       name: "Error", message: "provider request failed", provider: "groq", model: expect.any(String),
       status: 400, code: "context_length_exceeded", type: "invalid_request_error",
@@ -77,7 +79,7 @@ describe("provider errors carry only allowlisted fields", () => {
   it("groq stream open and mid-stream", async () => {
     stubFetch(() => new Response("{}"));
     create.mockRejectedValueOnce(sdkError());
-    await record(openGroqChatTextStream("p"));
+    await record(openGroqChatTextStream(PROMPT));
     lines = [];
     create.mockResolvedValue({
       controller: new AbortController(),
@@ -86,14 +88,14 @@ describe("provider errors carry only allowlisted fields", () => {
         throw sdkError();
       },
     });
-    const err = await record(new Response(await openGroqChatTextStream("p")).text());
+    const err = await record(new Response(await openGroqChatTextStream(PROMPT)).text());
     expect(err).toMatchObject({ provider: "groq", status: 400 });
   });
 
   it.each([
     ["embed", () => embedTexts(["t"])],
-    ["generate", () => gemini("p")],
-    ["stream", () => openGeminiChatTextStream("p")],
+    ["generate", () => gemini(PROMPT)],
+    ["stream", () => openGeminiChatTextStream(PROMPT)],
   ])("gemini %s", async (_n, call) => {
     stubFetch(() => new Response(JSON.stringify({ error: { message: ECHO, status: "INVALID_ARGUMENT" } }), { status: 400 }));
     const err = await record(call());
@@ -103,10 +105,10 @@ describe("provider errors carry only allowlisted fields", () => {
 
   it("gemini network failure and mid-stream failure", async () => {
     stubFetch(() => Promise.reject(new TypeError(ECHO)));
-    expect(await record(gemini("p"))).toMatchObject({ provider: "gemini", name: "TypeError" });
+    expect(await record(gemini(PROMPT))).toMatchObject({ provider: "gemini", name: "TypeError" });
     lines = [];
     stubFetch(() => new Response(new ReadableStream({ pull: (c) => c.error(new Error(ECHO)) })));
-    expect(await record(new Response(await openGeminiChatTextStream("p")).text())).toMatchObject({ provider: "gemini" });
+    expect(await record(new Response(await openGeminiChatTextStream(PROMPT)).text())).toMatchObject({ provider: "gemini" });
   });
 
   it("the stream boundary never hands the raw error to the framework", async () => {
@@ -128,7 +130,7 @@ describe("groq stream cancel (M4)", () => {
         await new Promise<void>((r) => controller.signal.addEventListener("abort", () => r()));
       },
     });
-    const reader = (await openGroqChatTextStream("p")).getReader();
+    const reader = (await openGroqChatTextStream(PROMPT)).getReader();
     await reader.read();
     await reader.cancel();
     expect(controller.signal.aborted).toBe(true);
