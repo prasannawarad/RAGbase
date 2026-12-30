@@ -31,24 +31,19 @@ import {
   type DatasetItem,
   type RetrievalScore,
 } from "../src/lib/evalMetrics";
+import { argValue } from "./lib/args";
 import { loadEnvLocal } from "./lib/env";
 
 loadEnvLocal();
 
 // ---------- args ----------
 
-function arg(name: string, fallback: string): string {
-  const i = process.argv.indexOf(`--${name}`);
-  const value = i !== -1 ? process.argv[i + 1] : undefined;
-  if (i !== -1 && (!value || value.startsWith("--"))) throw new Error(`--${name} needs a value`);
-  return value ?? fallback;
-}
 
 function flag(name: string): boolean {
   return process.argv.includes(`--${name}`);
 }
 
-const BASE = arg("base", "http://localhost:3000");
+const BASE = argValue("base", "http://localhost:3000");
 const RETRIEVAL_ONLY = flag("retrieval-only");
 
 // The API requires a signed-in user. The harness signs in as a dedicated eval account
@@ -82,16 +77,16 @@ async function signIn(): Promise<void> {
   }
   authHeaders = { Authorization: `Bearer ${body.access_token}` };
 }
-const DATASET = arg("dataset", "evals/dataset.json");
-const TOP_K = Number(arg("topk", "5"));
+const DATASET = argValue("dataset", "evals/dataset.json");
+const TOP_K = Number(argValue("topk", "5"));
 const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL?.trim() || "llama-3.3-70b-versatile";
 
 /** `+agent` routes the item through POST /api/agent (corrective-RAG graph) instead of retrieve → chat. */
 type EvalConfig = { label: string; useHybrid: boolean; rerank: boolean; rewrite: boolean; agent: boolean };
 
 function parseConfigs(): EvalConfig[] {
-  const mode = arg("mode", "");
-  const configsArg = arg("configs", "");
+  const mode = argValue("mode", "");
+  const configsArg = argValue("configs", "");
   const labels = configsArg
     ? configsArg.split(",").map((s) => s.trim()).filter(Boolean)
     : mode === "both"
@@ -544,8 +539,8 @@ async function main() {
     datasetPath = example;
   }
   let items = validateDataset(JSON.parse(fs.readFileSync(datasetPath, "utf8")));
-  const onlyCategories = arg("category", "").split(",").map((s) => s.trim()).filter(Boolean);
-  const onlyIds = arg("items", "").split(",").map((s) => s.trim()).filter(Boolean);
+  const onlyCategories = argValue("category", "").split(",").map((s) => s.trim()).filter(Boolean);
+  const onlyIds = argValue("items", "").split(",").map((s) => s.trim()).filter(Boolean);
   if (onlyCategories.length) items = items.filter((it) => onlyCategories.includes(it.category ?? ""));
   if (onlyIds.length) {
     const unknown = onlyIds.filter((id) => !items.some((it) => it.id === id));

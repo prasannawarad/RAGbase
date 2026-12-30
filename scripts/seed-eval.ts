@@ -14,19 +14,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chunkText } from "../src/lib/chunker";
+import { argValue } from "./lib/args";
 import { loadEnvLocal } from "./lib/env";
 import { remoteTargets } from "./lib/localGuard";
 
 loadEnvLocal();
 
-function arg(name: string, fallback: string): string {
-  const i = process.argv.indexOf(`--${name}`);
-  const value = i !== -1 ? process.argv[i + 1] : undefined;
-  return value ?? fallback;
-}
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
-const BASE = arg("base", "http://localhost:3000").replace(/\/+$/, "");
+const BASE = argValue("base", "http://localhost:3000").replace(/\/+$/, "");
 const FIXTURES = path.join(process.cwd(), "evals", "fixtures");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
