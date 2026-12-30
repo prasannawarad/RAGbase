@@ -1,0 +1,52 @@
+import { readJsonOnce, sleep } from "@/lib/client/http";
+
+export type IngestProgress = {
+  status: "queued" | "processing" | "indexed" | "failed";
+  chunksDone: number;
+  chunkCount: number;
+  error?: string;
+  retrying?: boolean;
+};
+
+/**
+ * Drives server-side ingestion of one document to completion by calling the idempotent
+ * /api/ingest/:id/process endpoint until the document is indexed or failed. Safe to call again
+ * after a reload: the server keeps the staged chunks, so work resumes where it stopped.
+ */
+export async function driveIngestion(
+  docId: string,
+  onProgress: (p: IngestProgress) => void,
+  opts: { retry?: boolean } = {}
+): Promise<IngestProgress> {
+  let query = opts.retry ? "?retry=1" : "";
+  let lastDone = -1;
+  let stalls = 0;
+  for (;;) {
+    const res = await fetch(`/api/ingest/${docId}/process${query}`, { method: "POST" });
+    query = "";
+    if (res.status === 429) {
+      await sleep((Number(res.headers.get("Retry-After")) || 5) * 1000);
+      continue;
+    }
+    if (res.status === 401) {
+      window.location.href = "/login";
+      throw new Error("Session expired");
+    }
+    const { parsed, parseError } = await readJsonOnce<IngestProgress & { code?: string }>(res);
+    if (!res.ok || parseError || !parsed) {
+      throw new Error((!parseError && parsed?.error) || `Ingestion step failed (${res.status})`);
+    }
+    onProgress(parsed);
+    if (parsed.status === "indexed" || parsed.status === "failed") return parsed;
+
+    if (parsed.chunksDone > lastDone) {
+      stalls = 0;
+      lastDone = parsed.chunksDone;
+    } else {
+      // No progress (embedding error being retried, or another tab holds the lease): back off.
+      stalls++;
+      if (stalls > 20) throw new Error("Ingestion is not making progress");
+      await sleep(Math.min(2000 * stalls, 15000));
+    }
+  }
+}
