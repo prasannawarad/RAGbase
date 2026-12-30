@@ -2,53 +2,24 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { guardRequest } from "@/lib/apiGuard";
 import { bumpUserCacheVersion } from "@/lib/cache";
-import { apiError } from "@/lib/api/http";
+import { listDocuments } from "@/lib/api/documents";
+import { apiError, validate } from "@/lib/api/http";
+import { documentsQuerySchema } from "@/lib/api/schemas";
 
-function mapRow(row: Record<string, unknown>) {
-  const uploaded = row.uploaded_at as string | null;
-  return {
-    id: row.id as string,
-    name: row.name as string,
-    text: (row.raw_text as string) ?? "",
-    chunks: (row.chunk_count as number) ?? 0,
-    charCount: (row.char_count as number) ?? 0,
-    wordCount: (row.word_count as number) ?? 0,
-    avgChunkSize: (row.avg_chunk_size as number) ?? 0,
-    pages: (row.pages as number | null) ?? null,
-    fileType: (row.file_type as string) ?? "text",
-    status: (row.status as string) ?? "indexed",
-    chunksDone: (row.chunks_done as number) ?? 0,
-    error: (row.error as string | null) ?? null,
-    uploadedAt: uploaded ? new Date(uploaded).toLocaleString() : undefined,
-  };
-}
-
+/**
+ * One page of document metadata, newest first (`?limit=&cursor=&status=unfinished`). Full text is only on
+ * GET /api/documents/:id. The unfiltered first page also carries account-wide totals, so clients never
+ * derive them from the rows they happen to have loaded.
+ */
 export async function GET(req: Request) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   const { supabase } = auth;
+
+  const parsed = validate(documentsQuerySchema, Object.fromEntries(new URL(req.url).searchParams));
+  if (!parsed.ok) return parsed.response;
   try {
-    const { data: docs, error } = await supabase
-      .from("documents")
-      .select("*")
-      .order("uploaded_at", { ascending: false });
-
-    if (error) {
-      console.error("[Supabase error]:", error);
-      throw new Error(error.message);
-    }
-
-    const { count, error: chunksError } = await supabase.from("chunks").select("*", { count: "exact", head: true });
-
-    if (chunksError) {
-      console.error("[Supabase error]:", chunksError);
-      throw new Error(chunksError.message);
-    }
-
-    return NextResponse.json({
-      documents: (docs || []).map((r) => mapRow(r as Record<string, unknown>)),
-      totalChunks: count ?? 0,
-    });
+    return NextResponse.json(await listDocuments(supabase, parsed.data));
   } catch (error: unknown) {
     console.error("[API /documents ERROR]:", error);
     return apiError(500, "internal_error", "Request failed");

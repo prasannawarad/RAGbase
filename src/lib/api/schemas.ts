@@ -21,6 +21,8 @@ export const LIMITS = {
   embedTextChars: 8000,
   historyTurns: 6,
   historyTurnChars: 4000,
+  documentsPageDefault: 50,
+  documentsPageMax: 100,
 } as const;
 
 const uuid = z.string().uuid();
@@ -80,3 +82,25 @@ export const embedSchema = z.object({
 export type EmbedInput = z.infer<typeof embedSchema>;
 
 export const documentIdParamSchema = z.object({ id: uuid });
+
+/**
+ * GET /api/documents paging. The cursor is the last row's sort key, `<uploaded_at>_<id>`, so a page
+ * boundary stays put while documents are added or removed. Both parts are strictly validated because
+ * they go into a PostgREST filter string. The timestamp stays text: a JS Date would drop microseconds.
+ */
+const documentCursor = z.string().max(100).refine((value) => {
+  const [uploadedAt, id, ...rest] = value.split("_");
+  return !rest.length && z.string().datetime({ offset: true }).safeParse(uploadedAt).success && uuid.safeParse(id).success;
+}, "Malformed cursor");
+
+/** `+00:00` becomes `Z`: a raw `+` in a query string decodes to a space. */
+export const encodeDocumentCursor = (row: { uploaded_at: string; id: string }) =>
+  `${row.uploaded_at.replace(/\+00:00$/, "Z")}_${row.id}`;
+
+export const documentsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(LIMITS.documentsPageMax).optional(),
+  cursor: documentCursor.optional(),
+  /** Only documents still waiting for embeddings, so the client can resume them wherever they are in the list. */
+  status: z.literal("unfinished").optional(),
+});
+export type DocumentsQuery = z.infer<typeof documentsQuerySchema>;
