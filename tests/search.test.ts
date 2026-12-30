@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   distanceToVectorScore,
+  hybridSearchDb,
+  vectorSearch,
   mapHybridRow,
   mapVectorRow,
   toVectorParam,
@@ -60,5 +62,15 @@ describe("row mappers", () => {
     expect(doc.metadata.docName).toBeUndefined();
     expect(doc.score).toBe(0);
     expect(doc.bm25Score).toBe(0);
+  });
+});
+
+describe("search errors", () => {
+  it("keeps the database error as the cause, so its code can be logged without the message", async () => {
+    const cause = { message: "boom", code: "PGRST002" };
+    const db = { rpc: async () => ({ data: null, error: cause }) } as never;
+    const q = new Array(768).fill(0);
+    await expect(vectorSearch(db, q)).rejects.toMatchObject({ cause });
+    await expect(hybridSearchDb(db, "q", q, 5)).rejects.toMatchObject({ cause });
   });
 });
