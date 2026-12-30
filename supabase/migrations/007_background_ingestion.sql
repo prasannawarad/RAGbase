@@ -22,10 +22,14 @@ alter table public.documents
   add column if not exists error text,
   add column if not exists updated_at timestamptz not null default now();
 
--- Existing documents were ingested synchronously: they are complete.
-update public.documents
-   set chunks_done = chunk_count
- where status = 'indexed' and chunks_done = 0 and chunk_count > 0;
+-- Documents from before this migration have no progress recorded. Count what is really stored rather than
+-- assume chunk_count: a complete document ends up complete, and one with chunks missing stays visibly
+-- short, so the app offers Retry instead of showing it as healthy (re-running this file included).
+-- backfill:begin (supabase/tests/ingest_backfill.sql runs the lines between these two markers)
+update public.documents d
+   set chunks_done = (select count(*) from public.chunks c where c.document_id = d.id)
+ where d.status = 'indexed' and d.chunks_done = 0 and d.chunk_count > 0;
+-- backfill:end
 
 -- One logical copy of a given text per user (NULL hashes = legacy rows, unconstrained).
 create unique index if not exists documents_user_hash_uidx
