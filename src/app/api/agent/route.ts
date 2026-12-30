@@ -71,10 +71,15 @@ async function agent(req: Request) {
   let failedSearches = 0;
   let droppedCitations = 0;
 
+  // Set when the client disconnects: stop writing, and stop spending LLM quota. The graph runs on to its
+  // next step after a disconnect, so every call it makes checks this first; its nodes fail open on the throw.
+  const abort = new AbortController();
+
   const deps: AgentDeps = {
     // Embedding failure throws (counted as a failed search) instead of falling back to mock
     // vectors: near-random context would look like a confident answer.
     search: async (query) => {
+      abort.signal.throwIfAborted();
       // The graph swallows failed searches, so record them here or an outage is invisible.
       // Code and stage only: the message can quote the query.
       let stage = "embedding";
@@ -95,6 +100,7 @@ async function agent(req: Request) {
       }
     },
     llm: async (name, prompt) => {
+      abort.signal.throwIfAborted();
       llmCalls++;
       // 1024, not ~300: reasoning models (GROQ_MODEL=openai/gpt-oss-*) spend hidden reasoning
       // tokens first and return EMPTY content when the cap is hit (seen in UAT). Tokens are
@@ -107,6 +113,7 @@ async function agent(req: Request) {
         gen?.end({ output: out });
         return out;
       } catch (e) {
+        abort.signal.throwIfAborted();
         logger.warn("agent llm step: groq failed, trying gemini", { step: name, err: e });
         const out = await generateGemini(prompt, opts); // throws → graph node fails open
         gen?.end({ output: out, model: GEMINI_TEXT_MODEL });
@@ -118,8 +125,6 @@ async function agent(req: Request) {
   const started = Date.now();
   const encoder = new TextEncoder();
   const finish = deferCompletion();
-  // Set when the client disconnects: stop writing, and stop spending LLM quota.
-  const abort = new AbortController();
   let provider: string | undefined;
   let rounds = 0;
   const complete = (outcome: "completed" | "aborted" | "error") =>

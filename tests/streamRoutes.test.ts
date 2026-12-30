@@ -78,6 +78,28 @@ describe("agent completion line", () => {
     expect(completion()).toMatchObject({ outcome: "aborted", provider: "groq" });
   });
 
+  it.each(["groq", "gemini"])("a client that leaves while %s is planning costs no further LLM call or search", async (planner) => {
+    const client = new AbortController();
+    let release = () => {};
+    const planning = new Promise<string>((resolve) => (release = () => resolve('{"sub_queries":[]}')));
+    if (planner === "gemini") {
+      m.groq.mockRejectedValueOnce(new Error("down"));
+      m.gemini.mockReturnValueOnce(planning);
+    } else m.groq.mockReturnValueOnce(planning);
+    m.search.mockResolvedValue([{ id: "c" }]);
+    const req = new Request("http://localhost/api/agent", { method: "POST", body: JSON.stringify({ question: "q" }), signal: client.signal });
+    await agent(req);
+    await new Promise((r) => setTimeout(r, 20));
+    const before = m.groq.mock.calls.length + m.gemini.mock.calls.length;
+    client.abort();
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(m.groq.mock.calls.length + m.gemini.mock.calls.length).toBe(before);
+    expect(m.search).not.toHaveBeenCalled();
+    expect(m.groqStream).not.toHaveBeenCalled();
+    expect(completion()).toMatchObject({ outcome: "aborted" });
+  });
+
   it.each([
     ["database", () => m.search.mockRejectedValue(new Error("match_chunks: PRIVATE QUESTION", { cause: { code: "PGRST002" } })), "PGRST002"],
     ["embedding", () => m.embed.mockRejectedValue(new Error("PRIVATE QUESTION")), undefined],
