@@ -143,7 +143,7 @@ describe.concurrent("sign-out", () => {
   ])("always clears the session and redirects within 3 s (%s)", async (_name, session) => {
     const cookies = { ...sessionCookies(fakeSession(session)), [`${SESSION_COOKIE}-code-verifier`]: "v", other: "1" };
     const started = Date.now();
-    const { result, jar } = await withJar(cookies, () => signout());
+    const { result, jar } = await withJar(cookies, () => signout(new Request("https://app.example/auth/signout", { method: "POST" })));
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(result.status).toBe(303);
     expect(result.headers.get("location")).toBe("/login");
@@ -153,7 +153,7 @@ describe.concurrent("sign-out", () => {
   it("clears chunks that a refresh added during sign-out", async () => {
     // The refreshed session is larger than the original, so it is stored under new names.
     const cookies = sessionCookies(fakeSession({ expired: true }));
-    const { jar } = await withJar(cookies, () => signout());
+    const { jar } = await withJar(cookies, () => signout(new Request("https://app.example/auth/signout", { method: "POST" })));
     expect(jar.size).toBe(0);
   });
 
