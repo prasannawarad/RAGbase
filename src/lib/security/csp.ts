@@ -20,12 +20,16 @@ export type CspOptions = {
   isDev?: boolean;
 };
 
-/** Origin plus its WebSocket twin, or nothing when the value is not an http(s) URL (never echo raw env text). */
+/** URL parsing lets `;`, `,` and `*` through in a host. In a CSP those add directives or match every host. */
+const PLAIN_HOST = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
+
+/** Origin plus its WebSocket twin, or nothing when the value is not an http(s) URL with a plain host. */
 function supabaseSources(value: string | undefined): string[] {
   if (!value) return [];
   try {
     const url = new URL(value.trim());
     if (url.protocol !== "https:" && url.protocol !== "http:") return [];
+    if (!PLAIN_HOST.test(url.hostname)) return [];
     return [url.origin, url.origin.replace(/^http/, "ws")];
   } catch {
     return [];

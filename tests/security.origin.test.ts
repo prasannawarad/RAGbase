@@ -35,6 +35,11 @@ describe("guardRequest: exact origin match", () => {
     "http://localhost:3000", // dev only
     "null", // sandboxed iframe
     "*",
+    "https://evil@app.example", // parses to an allowed origin, but no browser sends it
+    "blob:https://app.example/x",
+    "https://app.example\\.evil.test",
+    "https://app.example/",
+    "HTTPS://APP.EXAMPLE",
   ])("rejects %s", async (origin) => {
     expect(await status({ origin })).toBe(403);
   });
@@ -42,6 +47,10 @@ describe("guardRequest: exact origin match", () => {
   it("falls back to the Referer's origin when there is no Origin", async () => {
     expect(await status({ referer: "https://app.example/some/page" })).toBe(200);
     expect(await status({ referer: "https://evil.test/https://app.example" })).toBe(403);
+    expect(await status({ referer: "https://evil@app.example/x" })).toBe(403);
+    expect(await status({ referer: "blob:https://app.example/x" })).toBe(403);
+    expect(await status({ referer: "https://app.example\\.evil.test/" })).toBe(403);
+    expect(await status({ referer: "garbage" })).toBe(403);
   });
 
   it.each(["*", "null", "data:text/html,x", "file:///tmp/x", ","])(

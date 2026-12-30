@@ -33,7 +33,7 @@ import { __resetRateLimitForTests, rateLimit } from "@/lib/rateLimit";
  * and cannot read a response. The app has no cross-origin client, and the session cookie is SameSite=Lax.
  */
 
-/** The origin of a URL, or null if unparseable ("null", the opaque origin, is unparseable). */
+/** The origin of a URL, or null if unparseable. For configuration and Referer, never for an Origin header. */
 function originOf(value: string): string | null {
   try {
     return new URL(value).origin;
@@ -64,16 +64,28 @@ function isLocalDev(origin: string): boolean {
 }
 
 /**
+ * The calling page's origin exactly as the browser serialized it. An Origin header is compared as text:
+ * parsing would also accept `https://evil@app.example` or `blob:https://app.example/x`. A Referer is a full
+ * URL, so it counts only if it literally starts with its own origin.
+ */
+function sourceOrigin(req: Request): string | null {
+  const origin = req.headers.get("origin");
+  if (origin) return origin;
+  const referer = req.headers.get("referer");
+  if (!referer) return null;
+  const parsed = originOf(referer);
+  return parsed && (referer === parsed || referer.startsWith(`${parsed}/`)) ? parsed : "invalid";
+}
+
+/**
  * Returns a 403 response if the request comes from a browser page on an origin that is
  * not in the allowlist. Requests with no Origin AND no Referer (curl, server-to-server)
  * are allowed through here — the rate limiter is their backstop.
  */
 function checkOrigin(req: Request): NextResponse | null {
-  const source = req.headers.get("origin") ?? req.headers.get("referer");
-  if (!source) return null; // non-browser client; let the rate limiter handle it
-
-  const origin = originOf(source);
-  if (origin && (isLocalDev(origin) || allowedOrigins().has(origin))) return null;
+  const origin = sourceOrigin(req);
+  if (!origin) return null; // non-browser client; let the rate limiter handle it
+  if (isLocalDev(origin) || allowedOrigins().has(origin)) return null;
 
   return apiError(403, "forbidden", "Forbidden: cross-origin request");
 }

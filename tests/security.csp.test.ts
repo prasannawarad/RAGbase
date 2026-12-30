@@ -38,12 +38,13 @@ describe("buildCsp", () => {
     expect(csp["connect-src"]).toEqual(["'self'", "http://127.0.0.1:54321", "ws://127.0.0.1:54321"]);
   });
 
-  it.each([undefined, "", "not a url", "javascript:alert(1)", "x; script-src *"])(
+  it.each([undefined, "", "not a url", "javascript:alert(1)", "x; script-src *", "https://a.co;sandbox", "https://a.co,b", "https://*", "https://*.co"])(
     "adds nothing for an unusable Supabase URL (%s)",
     (supabaseUrl) => {
       const csp = directives(buildCsp({ nonce: "n", supabaseUrl }));
       expect(csp["connect-src"]).toEqual(["'self'"]);
       expect(csp["script-src"]).not.toContain("*");
+      expect(csp).not.toHaveProperty("sandbox");
     }
   );
 
