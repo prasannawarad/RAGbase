@@ -20,37 +20,35 @@ export type StoredDocument = {
 
 export type ProcessLogEntry = { time: string; msg: string };
 
-export type ChatMessage =
-  | {
-      role: "user";
-      text: string;
-      timestamp: string;
-    }
-  | {
-      id: string;
-      role: "assistant";
-      streaming: true;
-      streamText: string;
-      searchMode: SearchMode;
-      timestamp: string;
-      /** Agent mode only: one line per finished graph step. */
-      agentSteps?: string[];
-    }
-  | {
-      id: string;
-      role: "assistant";
-      streaming: false;
-      text: string;
-      confidence: string;
-      sourcesUsed: number[];
-      keyEntities: string[];
-      followUps: string[];
-      retrievedChunks: RetrievalResult[];
-      searchMode: SearchMode;
-      timestamp: string;
-      streamText?: string;
-      agentSteps?: string[];
-    };
+export type UserMessage = { role: "user"; text: string; timestamp: string };
+
+export type StreamingMessage = {
+  id: string;
+  role: "assistant";
+  streaming: true;
+  streamText: string;
+  searchMode: SearchMode;
+  timestamp: string;
+  /** Agent mode only: one line per finished graph step. */
+  agentSteps?: string[];
+};
+
+export type FinalMessage = {
+  id: string;
+  role: "assistant";
+  streaming: false;
+  text: string;
+  confidence: string;
+  sourcesUsed: number[];
+  keyEntities: string[];
+  followUps: string[];
+  retrievedChunks: RetrievalResult[];
+  searchMode: SearchMode;
+  timestamp: string;
+  agentSteps?: string[];
+};
+
+export type ChatMessage = UserMessage | StreamingMessage | FinalMessage;
 
 export type QueryLogEntry = {
   question: string;

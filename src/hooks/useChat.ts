@@ -1,0 +1,198 @@
+import { useEffect, useRef, useState } from "react";
+import { consumeAgentResponse, consumeRagChatResponse, parseStreamedResponse } from "@/lib/client/chat";
+import { errorToMessage } from "@/lib/client/http";
+import { buildRagPrompt, messageText } from "@/lib/client/prompts";
+import { fetchRetrieve } from "@/lib/client/retrieve";
+import type { ChatMessage, FinalMessage, QueryLogEntry, StreamingMessage } from "@/lib/client/types";
+import type { RetrievalResult } from "@/lib/retrievalResult";
+import type { RetrievalSettings } from "@/hooks/useRetrievalSettings";
+
+/** Conversation state and the ask → retrieve → stream flow (one-shot RAG or agent mode). */
+export function useChat({
+  settings,
+  visible,
+  onError,
+}: {
+  settings: RetrievalSettings;
+  /** Whether the chat view is on screen (controls input focus). */
+  visible: boolean;
+  onError: (msg: string) => void;
+}) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [sources, setSources] = useState<RetrievalResult[]>([]);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [queryLog, setQueryLog] = useState<QueryLogEntry[]>([]);
+  // Refs live here, not in ChatView: these effects must not re-run just because the view was re-opened.
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  useEffect(() => {
+    if (!loading && visible) inputRef.current?.focus();
+  }, [loading, visible]);
+
+  const submit = async () => {
+    if (!input.trim() || loading) return;
+    const question = input.trim();
+    const { topK, similarityThreshold, useHybridSearch, useRerank, useRewrite, useAgent } = settings;
+    const searchMode = useHybridSearch ? "hybrid" : "vector";
+    const history = messages.slice(-6);
+    const streamId = `stream_${Date.now()}`;
+
+    const startStream = (agentSteps?: string[]) =>
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: streamId,
+          role: "assistant",
+          streaming: true,
+          streamText: "",
+          searchMode,
+          timestamp: new Date().toLocaleTimeString(),
+          ...(agentSteps ? { agentSteps } : {}),
+        },
+      ]);
+    const patchStream = (changes: Partial<Pick<StreamingMessage, "streamText" | "agentSteps">>) =>
+      setMessages((prev) =>
+        prev.map((m) => (m.role === "assistant" && m.streaming && m.id === streamId ? { ...m, ...changes } : m))
+      );
+
+    setInput("");
+    setLoading(true);
+    onError("");
+    setMessages((prev) => [...prev, { role: "user", text: question, timestamp: new Date().toLocaleTimeString() }]);
+
+    try {
+      let results: RetrievalResult[];
+      let fullRaw: string;
+      let agentSteps: string[] | undefined;
+
+      if (useAgent) {
+        // Agent mode: the server plans, retrieves, grades and (if needed) searches again,
+        // then streams the answer. Retrieval settings other than topK / hybrid don't apply.
+        const steps: string[] = (agentSteps = []);
+        startStream([]);
+        const r = await consumeAgentResponse(
+          {
+            question,
+            topK,
+            useHybrid: useHybridSearch,
+            history: history.map((m) => ({ role: m.role, text: messageText(m).slice(0, 4000) })).filter((m) => m.text),
+          },
+          {
+            step: (line) => {
+              steps.push(line);
+              patchStream({ agentSteps: [...steps] });
+            },
+            context: setSources,
+            delta: (streamText) => patchStream({ streamText }),
+          }
+        );
+        results = r.context;
+        fullRaw = r.raw;
+      } else {
+        const retrieved = await fetchRetrieve({
+          query: question,
+          topK,
+          useHybrid: useHybridSearch,
+          rerank: useRerank,
+          rewrite: useRewrite,
+        });
+        if (retrieved.error) {
+          console.warn("[chat] retrieval failed; continuing with empty context:", retrieved.error);
+        }
+        results = retrieved.results.filter(
+          (r) => ((useHybridSearch ? r.vectorScore : r.score) ?? 0) >= similarityThreshold
+        );
+        setSources(results);
+        const prompt = buildRagPrompt(question, results, history, useHybridSearch);
+        startStream();
+        fullRaw = await consumeRagChatResponse(prompt, (streamText) => patchStream({ streamText }));
+      }
+
+      const { answer, metadata } = parseStreamedResponse(fullRaw);
+      const confidence = metadata.confidence || "medium";
+      const finalEntry: FinalMessage = {
+        id: streamId,
+        role: "assistant",
+        streaming: false,
+        text: answer,
+        confidence,
+        sourcesUsed: metadata.sources_used || [],
+        keyEntities: metadata.key_entities || [],
+        followUps: metadata.follow_up_questions || [],
+        retrievedChunks: results,
+        searchMode,
+        timestamp: new Date().toLocaleTimeString(),
+        ...(agentSteps ? { agentSteps } : {}),
+      };
+      setMessages((prev) => prev.map((m) => (m.role === "assistant" && m.id === streamId ? finalEntry : m)));
+      setQueryLog((prev) => [
+        ...prev,
+        {
+          question,
+          timestamp: new Date().toLocaleString(),
+          confidence,
+          topScore: results[0]?.vectorScore || results[0]?.score || 0,
+          sourcesUsed: metadata.sources_used?.length || 0,
+          chunksSearched: results.length,
+          searchMode,
+        },
+      ]);
+    } catch (err: unknown) {
+      console.error(err);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.role === "assistant" && m.streaming
+            ? ({
+                id: m.id,
+                role: "assistant",
+                streaming: false,
+                text: "Error processing your question. Please try again.",
+                confidence: "low",
+                sourcesUsed: [],
+                keyEntities: [],
+                followUps: [],
+                retrievedChunks: [],
+                searchMode: m.searchMode,
+                timestamp: m.timestamp,
+                agentSteps: m.agentSteps,
+              } satisfies FinalMessage)
+            : m
+        )
+      );
+      onError(errorToMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /** Fill the input (suggested or follow-up question) without sending it. */
+  const suggest = (question: string) => {
+    setInput(question);
+    inputRef.current?.focus();
+  };
+
+  const showSources = (chunks: RetrievalResult[]) => {
+    setSources(chunks);
+    setSourcesOpen(true);
+  };
+
+  const reset = () => {
+    setMessages([]);
+    setSources([]);
+    setQueryLog([]);
+  };
+
+  return {
+    messages, clearMessages: () => setMessages([]), input, setInput, loading, submit, suggest,
+    sources, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
+  };
+}
+
+export type ChatState = ReturnType<typeof useChat>;

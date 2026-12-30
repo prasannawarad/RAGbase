@@ -1,4 +1,5 @@
 import { readJsonOnce, sleep } from "@/lib/client/http";
+import type { StoredDocument } from "@/lib/client/types";
 
 export type IngestProgress = {
   status: "queued" | "processing" | "indexed" | "failed";
@@ -49,4 +50,34 @@ export async function driveIngestion(
       await sleep(Math.min(2000 * stalls, 15000));
     }
   }
+}
+
+/** POST /api/ingest: stores the chunk text and returns the (queued, or already existing) document. */
+export async function queueDocument(payload: {
+  documentName: string;
+  chunks: string[];
+  fileType?: string;
+  pages?: number;
+}): Promise<{ document: StoredDocument; duplicate: boolean }> {
+  const res = await fetch("/api/ingest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const { parsed, parseError } = await readJsonOnce<{
+    error?: string;
+    details?: string;
+    code?: string;
+    document?: StoredDocument;
+    duplicate?: boolean;
+  }>(res);
+  if (!res.ok) {
+    const base = parsed?.error || `Ingest failed (${res.status})`;
+    const detail = typeof parsed?.details === "string" ? parsed.details.trim() : "";
+    const code = typeof parsed?.code === "string" ? parsed.code.trim() : "";
+    throw new Error([base, detail && `(${detail})`, code && `[${code}]`].filter(Boolean).join(" "));
+  }
+  if (parseError || !parsed) throw new Error("Invalid response from ingest API");
+  if (!parsed.document) throw new Error("Ingest returned no document");
+  return { document: parsed.document, duplicate: parsed.duplicate === true };
 }
