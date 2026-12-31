@@ -81,7 +81,8 @@ export default function Markdown({
         return (
           <>
             <div tabIndex={0} role="group" aria-label="Table" style={{ ...BOX, overflowX: "auto" }}>
-              <table style={{ borderCollapse: "collapse", minWidth: "100%", fontSize: 12.5, lineHeight: 1.5 }}>
+              {/* display and maxWidth undo the phone rule for tables in globals.css: here the box around it scrolls. */}
+              <table style={{ display: "table", maxWidth: "none", width: "max-content", minWidth: "100%", borderCollapse: "collapse", fontSize: 12.5, lineHeight: 1.5 }}>
                 <thead>
                   <tr>{b.head.map((c, i) => <th key={i} dir="auto" scope="col" style={{ ...CELL, fontWeight: 700, background: "var(--surface2)" }}>{inline(c)}</th>)}</tr>
                 </thead>
@@ -109,4 +110,4 @@ const TEXT: CSSProperties = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", 
 const CODE: CSSProperties = { fontFamily: "var(--font-mono), ui-monospace, monospace", fontSize: "0.92em", padding: "1px 5px", borderRadius: 4, background: "var(--surface3)" };
 const BOX: CSSProperties = { border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface2)", overflow: "hidden" };
 /** A cell wraps at spaces, but not below a readable width: a wide table scrolls instead. */
-const CELL: CSSProperties = { padding: "6px 10px", textAlign: "start", verticalAlign: "top", whiteSpace: "pre-wrap", minWidth: 90, maxWidth: 320, overflowWrap: "break-word" };
+const CELL: CSSProperties = { padding: "6px 10px", textAlign: "start", verticalAlign: "top", whiteSpace: "pre-wrap", minWidth: 70, maxWidth: 260, overflowWrap: "break-word" };

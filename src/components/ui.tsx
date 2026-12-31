@@ -149,6 +149,7 @@ export function CitedText({ text, onCitationClick }: { text: string; onCitationC
           lineHeight: 1.4,
           cursor: onCitationClick ? "pointer" : "default",
           verticalAlign: "baseline",
+          whiteSpace: "nowrap",
         }}
       >
         {p}

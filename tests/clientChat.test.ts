@@ -162,3 +162,15 @@ describe("cancelling an answer", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 });
+
+it("a metadata tag that has only half arrived is not shown while streaming", async () => {
+  const text = `Is a < b? <b>Yes</b>.\n\n${META}`;
+  const shown: string[] = [];
+  stream([...text], { headers: { "Content-Type": "text/plain", "X-Chat-Stream": "1" } });
+  await consumeRagChatResponse({ question: "q", chunkIds: [], history: [] }, (t) => shown.push(t));
+  stream([...text].map((c) => encodeEvent({ type: "delta", text: c })).concat(encodeEvent({ type: "done", model: "m", rounds: 1, llmCalls: 1, ms: 1 })));
+  await consumeAgentResponse({ question: "q", topK: 5, useHybrid: true, history: [] }, { step() {}, context() {}, delta: (t) => void shown.push(t) });
+  expect(shown.length).toBeGreaterThan(text.length);
+  expect(shown.filter((t) => t.includes("<m"))).toEqual([]);
+  expect(shown.at(-1)).toBe("Is a < b? <b>Yes</b>.");
+});
