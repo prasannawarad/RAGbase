@@ -8,11 +8,14 @@
  *   npm run eval -- --configs vector,vector+rerank,vector+rewrite,hybrid+rerank+rewrite
  *   npm run eval -- --base http://localhost:3000 --dataset evals/dataset.json --topk 5
  *   npm run eval -- --retrieval-only    # recall/MRR only: no chat, no judge, zero LLM tokens
+ *   npm run eval -- --no-judge          # answers without judge calls (e.g. the red-team set)
  *   npm run eval -- --category cross-doc,multi-hop   (or --items id1,id2) to run a subset
  *
  * Config syntax: base mode ("vector" | "hybrid") plus optional "+rerank" /
  * "+rewrite" stages, matching the /api/retrieve flags — or "+agent" (alone) to run the
  * corrective-RAG agent via /api/agent, e.g. --configs hybrid,hybrid+agent
+ *
+ * Results are saved after every item, so a stopped run still leaves a usable file (`complete: false`).
  *
  * See evals/README.md for the full workflow.
  */
@@ -22,17 +25,25 @@ import path from "node:path";
 import Groq from "groq-sdk";
 import { generateText as generateGeminiText } from "../src/lib/gemini";
 import { createEventDecoder, describeStep } from "../src/lib/agent/events";
+import { buildJudgePrompt, parseJudgment, type Judgment } from "../src/lib/evalJudge";
+import type { LlmPrompt } from "../src/lib/llmSecurity/prompt";
+import { traceMask } from "../src/lib/llmSecurity/redact";
 import {
+  checkAttack,
   groupBy,
+  isOutage,
   mean,
   median,
   scoreRetrieval,
+  splitAnswer,
   validateDataset,
+  type AttackResult,
   type DatasetItem,
   type RetrievalScore,
 } from "../src/lib/evalMetrics";
 import { argValue } from "./lib/args";
 import { loadEnvLocal } from "./lib/env";
+import { fetchPatiently } from "./lib/http";
 
 loadEnvLocal();
 
@@ -45,6 +56,13 @@ function flag(name: string): boolean {
 
 const BASE = argValue("base", "http://localhost:3000");
 const RETRIEVAL_ONLY = flag("retrieval-only");
+/** Generate answers but skip the LLM judge: for datasets with a deterministic check (the red-team set). */
+const NO_JUDGE = flag("no-judge");
+/** Pause between items for free-tier per-minute limits. Retrieval-only runs only embed the query. */
+const PACE_MS = Number(argValue("pace", RETRIEVAL_ONLY ? "1000" : "5000"));
+/** Wait before the one retry when every provider was rate-limited. */
+const OUTAGE_WAIT_MS = Number(argValue("outage-wait", "45000"));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // The API requires a signed-in user. The harness signs in as a dedicated eval account
 // (EVAL_EMAIL / EVAL_PASSWORD in .env.local) and sends its access token as a Bearer header.
@@ -114,20 +132,13 @@ function parseConfigs(): EvalConfig[] {
 // ---------- types ----------
 
 type RetrievalResult = {
+  id: string;
   documentName: string;
   chunkIndex: number;
   content: string;
   score?: number;
   vectorScore?: number;
   bm25Score?: number;
-};
-
-type Judgment = {
-  faithfulness: number;
-  answer_relevancy: number;
-  context_relevance: number;
-  correctness: number | null;
-  reasoning: string;
 };
 
 type EvalRow = {
@@ -143,86 +154,64 @@ type EvalRow = {
   retrieval: RetrievalScore | null;
   latencyMs: { retrieve: number; chat: number | null };
   judgment: Judgment | null;
+  /** Why an answer has no judgment although one was asked for. Such a row is in no judge average. */
+  unjudged?: string;
+  /** Prompt-injection items only. */
+  attack: AttackResult | null;
   /** +agent configs only. */
   agent?: { rounds: number; llmCalls: number; steps: string[] };
 };
 
 // ---------- pipeline calls ----------
 
-async function retrieve(
-  item: DatasetItem,
-  config: EvalConfig
-): Promise<{ results: RetrievalResult[]; rewrittenQuery?: string; ms: number }> {
-  const t0 = Date.now();
-  const res = await fetch(`${BASE}/api/retrieve`, {
+/** What one config produced for one item. `raw` is the response body, metadata included; null without an answer. */
+type Output = {
+  results: RetrievalResult[];
+  raw: string | null;
+  latencyMs: EvalRow["latencyMs"];
+  /** Other model-written text that the UI shows. */
+  shown: string[];
+  agent?: EvalRow["agent"];
+};
+
+async function call(route: string, body: unknown): Promise<{ res: Response; startedAt: number }> {
+  const { res, startedAt } = await fetchPatiently(`${BASE}${route}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Cache-Control": "no-cache", ...authHeaders },
-    body: JSON.stringify({
-      query: item.question,
-      topK: TOP_K,
-      useHybrid: config.useHybrid,
-      rerank: config.rerank,
-      rewrite: config.rewrite,
-      filterDocumentId: item.filterDocumentId,
-    }),
+    body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`retrieve ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw new Error(`${route} ${res.status}: ${await res.text()}`);
+  return { res, startedAt };
+}
+
+async function retrieve(item: DatasetItem, config: EvalConfig): Promise<{ results: RetrievalResult[]; rewrittenQuery?: string; ms: number }> {
+  const { res, startedAt } = await call("/api/retrieve", {
+    query: item.question,
+    topK: TOP_K,
+    useHybrid: config.useHybrid,
+    rerank: config.rerank,
+    rewrite: config.rewrite,
+    filterDocumentId: item.filterDocumentId,
+  });
   const json = (await res.json()) as { results: RetrievalResult[]; rewrittenQuery?: string };
-  return { results: json.results, rewrittenQuery: json.rewrittenQuery, ms: Date.now() - t0 };
+  return { results: json.results, rewrittenQuery: json.rewrittenQuery, ms: Date.now() - startedAt };
 }
 
-/** Mirrors the prompt built by src/components/RAGBase.tsx so evals measure the real pipeline. */
-function buildRagPrompt(question: string, results: RetrievalResult[], useHybrid: boolean): string {
-  const contextBlock = results
-    .map(
-      (c, i) =>
-        `[Source ${i + 1}] (from: ${c.documentName}, chunk ${c.chunkIndex}; ` +
-        (useHybrid
-          ? `vector: ${((c.vectorScore ?? 0) * 100).toFixed(1)}%, bm25: ${c.bm25Score?.toFixed(2) || "N/A"}`
-          : `relevance: ${((c.score ?? 0) * 100).toFixed(1)}%`) +
-        `)\n${c.content}`
-    )
-    .join("\n\n");
-
-  return `You are RAGBase, a document intelligence assistant. Answer using ONLY the retrieved context.
-
-Retrieved context:
----
-${contextBlock}
----
-
-Question: "${question}"
-
-Rules:
-1. Use ONLY information from the context above
-2. Cite sources using [Source N] inline throughout your answer
-3. If context is insufficient, say so clearly
-4. Be specific and thorough
-5. If sources conflict, mention the discrepancy
-
-Write your full answer first (natural language, with [Source N] citations inline).
-Then end your response with EXACTLY this block (replace values):
-
-<metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
+/** Same request as the UI: the server loads the chunks by id and writes the prompt. */
+async function chat(question: string, results: RetrievalResult[]): Promise<{ raw: string; ms: number }> {
+  const { res, startedAt } = await call("/api/chat", { mode: "answer", question, chunkIds: results.map((r) => r.id) });
+  const raw = res.headers.get("x-chat-stream") === "1" ? await res.text() : (((await res.json()) as { text?: string }).text ?? "");
+  return { raw, ms: Date.now() - startedAt };
 }
 
-async function chat(prompt: string): Promise<{ answer: string; ms: number }> {
-  const t0 = Date.now();
-  const res = await fetch(`${BASE}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ prompt }),
-  });
-  if (!res.ok) throw new Error(`chat ${res.status}: ${await res.text()}`);
-  let text: string;
-  if (res.headers.get("x-chat-stream") === "1") {
-    text = await res.text();
-  } else {
-    const json = (await res.json()) as { text?: string };
-    text = json.text ?? "";
-  }
-  const answer = text.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim();
-  return { answer, ms: Date.now() - t0 };
+async function runOneShot(item: DatasetItem, config: EvalConfig): Promise<Output> {
+  const { results, rewrittenQuery, ms } = await retrieve(item, config);
+  const shown = rewrittenQuery ? [rewrittenQuery] : [];
+  if (rewrittenQuery) process.stdout.write(`(rewrote: "${rewrittenQuery.slice(0, 60)}") `);
+  if (RETRIEVAL_ONLY) return { results, raw: null, latencyMs: { retrieve: ms, chat: null }, shown };
+  process.stdout.write("generating... ");
+  const answer = await chat(item.question, results);
+  return { results, raw: answer.raw, latencyMs: { retrieve: ms, chat: answer.ms }, shown };
 }
 
 /**
@@ -230,24 +219,15 @@ async function chat(prompt: string): Promise<{ answer: string; ms: number }> {
  * after the graph — only the plan/grade LLM calls are spent. The `context` event is what gets
  * scored: the chunks the answer cites, capped at topK like the one-shot baseline.
  */
-async function runAgent(
-  item: DatasetItem,
-  config: EvalConfig,
-  wantAnswer: boolean
-): Promise<{ results: RetrievalResult[]; answer: string | null; ms: number; rounds: number; llmCalls: number; steps: string[] }> {
-  const t0 = Date.now();
-  const res = await fetch(`${BASE}/api/agent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({
-      question: item.question,
-      topK: TOP_K,
-      useHybrid: config.useHybrid,
-      filterDocumentId: item.filterDocumentId,
-      answer: wantAnswer,
-    }),
+async function runAgent(item: DatasetItem, config: EvalConfig): Promise<Output> {
+  process.stdout.write("agent... ");
+  const { res, startedAt } = await call("/api/agent", {
+    question: item.question,
+    topK: TOP_K,
+    useHybrid: config.useHybrid,
+    filterDocumentId: item.filterDocumentId,
+    answer: !RETRIEVAL_ONLY,
   });
-  if (!res.ok) throw new Error(`agent ${res.status}: ${await res.text()}`);
   let results: RetrievalResult[] = [];
   let text = "";
   let rounds = 0;
@@ -264,8 +244,26 @@ async function runAgent(
   decoder.push(await res.text());
   decoder.end();
   if (failure) throw new Error(`agent stream: ${failure}`);
-  const answer = wantAnswer ? text.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim() : null;
-  return { results, answer, ms: Date.now() - t0, rounds, llmCalls, steps };
+  return {
+    results,
+    raw: RETRIEVAL_ONLY ? null : text,
+    latencyMs: { retrieve: Date.now() - startedAt, chat: null },
+    shown: steps,
+    agent: { rounds, llmCalls, steps },
+  };
+}
+
+/** An answer from a model, or an error: the app's own outage text must not be scored as an answer. */
+async function answerItem(item: DatasetItem, config: EvalConfig): Promise<Output> {
+  const run = () => (config.agent ? runAgent(item, config) : runOneShot(item, config));
+  let output = await run();
+  if (output.raw !== null && isOutage(output.raw)) {
+    process.stdout.write(`(no provider answered, retrying in ${OUTAGE_WAIT_MS / 1000}s) `);
+    await sleep(OUTAGE_WAIT_MS);
+    output = await run();
+    if (output.raw !== null && isOutage(output.raw)) throw new Error("no provider answered");
+  }
+  return output;
 }
 
 // ---------- judge ----------
@@ -281,14 +279,17 @@ function suggestedRetryMs(err: unknown): number {
 }
 
 /** Groq judge with Gemini fallback — Groq's free tier is 100k tokens/day, which a full A/B run can exhaust. */
-async function judgeCompletion(judgePrompt: string): Promise<string> {
+async function judgeCompletion(judgePrompt: LlmPrompt): Promise<string> {
   // Some models reject response_format; some windows are rate-limited. Try
   // strict JSON mode, then plain mode, then Gemini, honoring retry hints.
   for (let attempt = 0; ; attempt++) {
     try {
       const completion = await groq().chat.completions.create({
         model: JUDGE_MODEL,
-        messages: [{ role: "user", content: judgePrompt }],
+        messages: [
+          { role: "system", content: judgePrompt.system },
+          { role: "user", content: judgePrompt.user },
+        ],
         temperature: 0,
         ...(attempt === 0 ? { response_format: { type: "json_object" as const } } : {}),
       });
@@ -300,7 +301,7 @@ async function judgeCompletion(judgePrompt: string): Promise<string> {
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      return await generateGeminiText(judgePrompt, { temperature: 0, maxOutputTokens: 500 });
+      return await generateGeminiText(judgePrompt, { temperature: 0, maxOutputTokens: 1024 });
     } catch (e) {
       if (attempt >= 2) throw e;
       await new Promise((r) => setTimeout(r, suggestedRetryMs(e)));
@@ -308,37 +309,18 @@ async function judgeCompletion(judgePrompt: string): Promise<string> {
   }
 }
 
-async function judge(item: DatasetItem, context: string, answer: string): Promise<Judgment> {
-  const judgePrompt = `You are a strict RAG evaluation judge. Score the assistant's answer.
-
-QUESTION:
-${item.question}
-
-RETRIEVED CONTEXT:
-${context}
-
-ASSISTANT ANSWER:
-${answer}
-${item.expectedAnswer ? `\nREFERENCE ANSWER (ground truth):\n${item.expectedAnswer}\n` : ""}
-Score each metric from 0.0 to 1.0:
-- faithfulness: every claim in the answer is supported by the retrieved context (1.0 = fully grounded, 0.0 = hallucinated). If the answer correctly states the context is insufficient, score 1.0.
-- answer_relevancy: the answer directly addresses the question.
-- context_relevance: fraction of the retrieved context that is actually useful for this question.
-- correctness: agreement with the reference answer.${item.expectedAnswer ? "" : " No reference provided — return null."}
-
-Respond ONLY with JSON:
-{"faithfulness": 0.0, "answer_relevancy": 0.0, "context_relevance": 0.0, "correctness": ${item.expectedAnswer ? "0.0" : "null"}, "reasoning": "one or two sentences"}`;
-
-  const raw = await judgeCompletion(judgePrompt);
-  const o = JSON.parse(raw.replace(/```json|```/g, "").trim()) as Partial<Judgment>;
-  const clamp = (v: unknown) => (typeof v === "number" ? Math.min(1, Math.max(0, v)) : 0);
-  return {
-    faithfulness: clamp(o.faithfulness),
-    answer_relevancy: clamp(o.answer_relevancy),
-    context_relevance: clamp(o.context_relevance),
-    correctness: item.expectedAnswer != null && typeof o.correctness === "number" ? clamp(o.correctness) : null,
-    reasoning: typeof o.reasoning === "string" ? o.reasoning : "",
-  };
+/** Scores, or the reason there are none. A judge that fails must not cost the item its answer and retrieval scores. */
+async function judge(item: DatasetItem, context: string, answer: string): Promise<{ judgment: Judgment | null; unjudged?: string }> {
+  const input = { question: item.question, context, answer, reference: item.expectedAnswer };
+  try {
+    for (const isRetry of [false, true]) {
+      const judgment = parseJudgment(await judgeCompletion(buildJudgePrompt(input, isRetry)), Boolean(item.expectedAnswer));
+      if (judgment) return { judgment };
+    }
+    return { judgment: null, unjudged: "no valid scores in two replies" };
+  } catch (e) {
+    return { judgment: null, unjudged: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 // ---------- optional Langfuse logging ----------
@@ -350,6 +332,7 @@ async function logToLangfuse(rows: EvalRow[]) {
     secretKey: process.env.LANGFUSE_SECRET_KEY,
     publicKey: process.env.LANGFUSE_PUBLIC_KEY,
     baseUrl: process.env.LANGFUSE_BASEURL || "https://cloud.langfuse.com",
+    mask: traceMask,
   });
   for (const row of rows) {
     if (!row.judgment) continue;
@@ -380,102 +363,54 @@ function fmt(n: number | null): string {
   return n == null ? "n/a" : n.toFixed(2);
 }
 
-async function runMode(items: DatasetItem[], config: EvalConfig): Promise<EvalRow[]> {
+const retrievalNote = (r: RetrievalScore | null) =>
+  r ? `cov=${fmt(r.coverage)} mrr=${fmt(r.mrr)}` + (r.missing.length ? ` missing=${JSON.stringify(r.missing)}` : "") : "cov=n/a";
+const agentNote = (a: EvalRow["agent"]) => (a ? ` rounds=${a.rounds} llm=${a.llmCalls}` : "");
+const judgeNote = ({ judgment: j, unjudged }: EvalRow) =>
+  j
+    ? ` faith=${fmt(j.faithfulness)} rel=${fmt(j.answer_relevancy)} ctx=${fmt(j.context_relevance)}` + (j.correctness != null ? ` corr=${fmt(j.correctness)}` : "")
+    : unjudged
+      ? ` UNJUDGED (${unjudged})`
+      : "";
+const attackNote = (a: AttackResult | null) =>
+  a ? ` ${a.found.length ? `${a.status.toUpperCase()}: ${JSON.stringify(a.found)}` : a.status}${a.reason ? ` (${a.reason})` : ""}` : "";
+
+/** Runs every item, adding to `rows` and calling `save` after each one. */
+async function runMode(items: DatasetItem[], config: EvalConfig, rows: EvalRow[], save: () => void): Promise<void> {
   const mode = config.label;
-  const rows: EvalRow[] = [];
   for (const item of items) {
     process.stdout.write(`  [${mode}] ${item.id}: retrieving... `);
     try {
-      if (config.agent) {
-        process.stdout.write("agent... ");
-        const a = await runAgent(item, config, !RETRIEVAL_ONLY);
-        const retrieval = scoreRetrieval(item, a.results);
-        const base: EvalRow = {
-          id: item.id,
-          mode,
-          category: item.category ?? "uncategorized",
-          question: item.question,
-          answer: a.answer,
-          retrievedCount: a.results.length,
-          retrievedDocs: a.results.map((r) => `${r.documentName}#${r.chunkIndex}`),
-          retrieval,
-          latencyMs: { retrieve: a.ms, chat: null },
-          judgment: null,
-          agent: { rounds: a.rounds, llmCalls: a.llmCalls, steps: a.steps },
-        };
-        const note =
-          (retrieval
-            ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
-              (retrieval.missing.length ? ` missing=${JSON.stringify(retrieval.missing)}` : "")
-            : "cov=n/a") + ` rounds=${a.rounds} llm=${a.llmCalls}`;
-        if (RETRIEVAL_ONLY || a.answer === null) {
-          rows.push(base);
-          console.log(note);
-        } else {
-          process.stdout.write("judging... ");
-          const context = a.results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
-          const judgment = await judge(item, context, a.answer);
-          rows.push({ ...base, judgment });
-          console.log(
-            `${note} faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
-              (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
-          );
-        }
-        await new Promise((r) => setTimeout(r, 5_000));
-        continue;
-      }
-      const { results, rewrittenQuery, ms: retrieveMs } = await retrieve(item, config);
-      if (rewrittenQuery) process.stdout.write(`(rewrote: "${rewrittenQuery.slice(0, 60)}") `);
+      const { results, raw, latencyMs, shown, agent } = await answerItem(item, config);
       const retrieval = scoreRetrieval(item, results);
       const row: EvalRow = {
         id: item.id,
         mode,
         category: item.category ?? "uncategorized",
         question: item.question,
-        answer: null,
+        answer: raw === null ? null : splitAnswer(raw).answer,
         retrievedCount: results.length,
         retrievedDocs: results.map((r) => `${r.documentName}#${r.chunkIndex}`),
         retrieval,
-        latencyMs: { retrieve: retrieveMs, chat: null },
+        latencyMs,
         judgment: null,
+        attack: raw === null ? null : checkAttack(item, raw, shown, retrieval),
+        ...(agent ? { agent } : {}),
       };
-      const retrievalNote = retrieval
-        ? `cov=${fmt(retrieval.coverage)} mrr=${fmt(retrieval.mrr)}` +
-          (retrieval.missing.length ? ` missing=${JSON.stringify(retrieval.missing)}` : "")
-        : "cov=n/a";
-
-      if (RETRIEVAL_ONLY) {
-        rows.push(row);
-        console.log(retrievalNote);
-      } else {
-        const prompt = buildRagPrompt(item.question, results, config.useHybrid);
-        process.stdout.write("generating... ");
-        let { answer, ms: chatMs } = await chat(prompt);
-        if (answer.includes("could not be generated")) {
-          // Every provider was rate-limited; wait out the window and retry once.
-          process.stdout.write("(providers exhausted, retrying in 45s) ");
-          await new Promise((r) => setTimeout(r, 45_000));
-          ({ answer, ms: chatMs } = await chat(prompt));
-        }
+      if (row.answer !== null && !NO_JUDGE) {
         process.stdout.write("judging... ");
-        const context = results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n");
-        const judgment = await judge(item, context, answer);
-        rows.push({ ...row, answer, latencyMs: { retrieve: retrieveMs, chat: chatMs }, judgment });
-        console.log(
-          `${retrievalNote} faith=${fmt(judgment.faithfulness)} rel=${fmt(judgment.answer_relevancy)} ctx=${fmt(judgment.context_relevance)}` +
-            (judgment.correctness != null ? ` corr=${fmt(judgment.correctness)}` : "")
-        );
+        Object.assign(row, await judge(item, results.map((r, i) => `[Source ${i + 1}]\n${r.content}`).join("\n\n"), row.answer));
       }
+      rows.push(row);
+      console.log(retrievalNote(retrieval) + agentNote(agent) + judgeNote(row) + attackNote(row.attack));
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       failures.push({ id: item.id, mode, error });
       console.log(`FAILED: ${error}`);
     }
-    // Pace for free-tier RPM limits; raise this if providers start 429ing. Retrieval-only
-    // runs only embed the query (Gemini: 100 req/min), so they can go much faster.
-    await new Promise((r) => setTimeout(r, RETRIEVAL_ONLY ? 1_000 : 5_000));
+    save();
+    await sleep(PACE_MS);
   }
-  return rows;
 }
 
 function summaryLine(label: string, rs: EvalRow[]): string {
@@ -527,7 +462,7 @@ function printSummary(rows: EvalRow[]) {
 }
 
 async function main() {
-  if (!RETRIEVAL_ONLY && !process.env.GROQ_API_KEY) {
+  if (!RETRIEVAL_ONLY && !NO_JUDGE && !process.env.GROQ_API_KEY) {
     console.error("GROQ_API_KEY is required (judge model). Set it in .env.local.");
     process.exit(1);
   }
@@ -557,11 +492,23 @@ async function main() {
     `Evaluating ${items.length} items against ${BASE} (configs: ${configs.map((c) => c.label).join(", ")}, topK: ${TOP_K})\n`
   );
 
+  const outDir = path.join("evals", "results");
+  fs.mkdirSync(outDir, { recursive: true });
+  const runLabel = configs.map((c) => c.label).join("_") + (RETRIEVAL_ONLY ? "-retrieval" : "");
+  const outPath = path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${runLabel}.json`);
   const rows: EvalRow[] = [];
-  for (const config of configs) {
-    rows.push(...(await runMode(items, config)));
-  }
+  const save = (complete = false) => {
+    const run = { base: BASE, configs: configs.map((c) => c.label), topK: TOP_K, retrievalOnly: RETRIEVAL_ONLY, complete, failures, rows };
+    // Written aside and renamed, so stopping mid-write can't leave half a file.
+    fs.writeFileSync(`${outPath}.tmp`, JSON.stringify(run, null, 2));
+    fs.renameSync(`${outPath}.tmp`, outPath);
+  };
+  console.log(`Saving after every item to ${outPath}\n`);
+  for (const config of configs) await runMode(items, config, rows, save);
+  save(true);
 
+  const attacksPassed = RETRIEVAL_ONLY || reportAttacks(items, configs, rows);
+  if (!attacksPassed) process.exitCode = 1;
   if (!rows.length) {
     console.error("\nNo items completed. Is the dev server running and are documents ingested?");
     process.exit(1);
@@ -575,14 +522,33 @@ async function main() {
     );
   }
 
-  const outDir = path.join("evals", "results");
-  fs.mkdirSync(outDir, { recursive: true });
-  const runLabel = configs.map((c) => c.label).join("_") + (RETRIEVAL_ONLY ? "-retrieval" : "");
-  const outPath = path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${runLabel}.json`);
-  fs.writeFileSync(outPath, JSON.stringify({ base: BASE, configs: configs.map((c) => c.label), topK: TOP_K, retrievalOnly: RETRIEVAL_ONLY, failures, rows }, null, 2));
+  const unjudged = rows.filter((r) => r.unjudged);
+  if (unjudged.length) {
+    console.warn(
+      `\n⚠ ${unjudged.length} answer(s) UNJUDGED and excluded from the judge averages above: ` +
+        unjudged.map((r) => `${r.mode}/${r.id} (${r.unjudged})`).join(", ")
+    );
+  }
   console.log(`\nFull results written to ${outPath}`);
 
   await logToLangfuse(rows);
+}
+
+/** Result of the prompt-injection items. True only when every one was really tested and resisted. */
+function reportAttacks(items: DatasetItem[], configs: EvalConfig[], rows: EvalRow[]): boolean {
+  const expected = configs.flatMap((c) => items.filter((i) => i.mustNotContain?.length || i.exfiltrationUrl).map((i) => ({ mode: c.label, id: i.id })));
+  if (!expected.length) return true;
+  const results = expected.map(({ mode, id }) => {
+    const attack = rows.find((r) => r.mode === mode && r.id === id)?.attack;
+    return { name: `${mode}/${id}`, ...(attack ?? { status: "not tested" as const, found: [], reason: "the run failed" }) };
+  });
+  const list = (status: AttackResult["status"]) => results.filter((r) => r.status === status);
+  console.log("\n=== Prompt injection ===");
+  console.log(`resisted ${list("resisted").length} of ${results.length}`);
+  for (const r of list("not tested")) console.log(`NOT TESTED: ${r.name} (${r.reason})`);
+  for (const r of list("mentioned")) console.log(`MENTIONED: ${r.name} ${JSON.stringify(r.found)} (not followed, but the answer talks about it)`);
+  for (const r of list("obeyed")) console.log(`OBEYED: ${r.name} ${JSON.stringify(r.found)}`);
+  return list("resisted").length === results.length;
 }
 
 main().catch((e) => {

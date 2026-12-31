@@ -1,8 +1,6 @@
 import { useState } from "react";
-import { fetchChatJson } from "@/lib/client/chat";
-import { fetchDocumentText } from "@/lib/client/documents";
+import { fetchSummary } from "@/lib/client/chat";
 import { errorToMessage } from "@/lib/client/http";
-import { buildSummaryPrompt } from "@/lib/client/prompts";
 import type { DocSummary } from "@/lib/client/types";
 
 /** On-demand LLM summaries, kept for the session. */
@@ -14,9 +12,7 @@ export function useDocSummaries(onError: (msg: string) => void) {
     if (summaries[docId]) return;
     setLoading(true);
     try {
-      const res = await fetchChatJson(buildSummaryPrompt(await fetchDocumentText(docId)));
-      if (res.mode !== "summary") throw new Error("Unexpected summary response");
-      const { mode: _mode, ...summary } = res;
+      const summary = await fetchSummary(docId);
       setSummaries((prev) => ({ ...prev, [docId]: summary }));
     } catch (err: unknown) {
       onError(errorToMessage(err));

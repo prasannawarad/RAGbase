@@ -41,6 +41,7 @@ yarn-error.log*
 /evals/dataset*.json
 !/evals/dataset.example.json
 !/evals/dataset.fixtures.json
+!/evals/dataset.redteam.json
 /evals/results/
 
 # superpowers brainstorming mockups

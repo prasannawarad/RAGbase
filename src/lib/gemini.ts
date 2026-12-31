@@ -1,4 +1,6 @@
+import { abortWhileOpening } from "./abort";
 import { logger, markProviderError } from "./logger";
+import type { LlmPrompt } from "./llmSecurity/prompt";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -92,12 +94,20 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   return results;
 }
 
+/** `signal`: stop waiting when the client leaves. */
+type GenerateOptions = { temperature?: number; maxOutputTokens?: number; signal?: AbortSignal };
+
+const toContents = (prompt: LlmPrompt) => ({
+  systemInstruction: { parts: [{ text: prompt.system }] },
+  contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+});
+
 /**
  * Text generation via Gemini (non-streaming).
  */
 export async function generateText(
-  prompt: string,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  prompt: LlmPrompt,
+  options?: GenerateOptions
 ): Promise<string> {
   const apiKey = getApiKey();
   const fail = (e: unknown): never => {
@@ -108,9 +118,10 @@ export async function generateText(
     `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
+      signal: options?.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        ...toContents(prompt),
         generationConfig: {
           temperature: options?.temperature ?? 0.3,
           maxOutputTokens: options?.maxOutputTokens ?? 3000,
@@ -204,23 +215,24 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
  * Throws if the HTTP request fails so callers can fall back to {@link generateText}.
  */
 export async function openGeminiChatTextStream(
-  prompt: string,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  prompt: LlmPrompt,
+  options?: GenerateOptions
 ): Promise<ReadableStream<Uint8Array>> {
   const apiKey = getApiKey();
   const url = `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url, {
+  const res = await abortWhileOpening(options?.signal, (signal) => fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
+      ...toContents(prompt),
       generationConfig: {
         temperature: options?.temperature ?? 0.3,
         maxOutputTokens: options?.maxOutputTokens ?? 3000,
       },
     }),
-  }).catch((e) => {
+  })).catch((e) => {
     throw fromProvider(GEMINI_TEXT_MODEL, e);
   });
 

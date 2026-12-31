@@ -40,11 +40,6 @@ export async function fetchUnfinishedDocuments(): Promise<StoredDocument[]> {
   return found;
 }
 
-export async function fetchDocumentText(id: string): Promise<string> {
-  const data = await getJson<{ document: { text: string } }>(`/api/documents/${id}`, "document");
-  return data.document.text;
-}
-
 export async function fetchDocumentChunks(id: string): Promise<VectorDoc[]> {
   const data = await getJson<{ chunks?: VectorDoc[] }>(`/api/documents/${id}/chunks`, "chunks");
   return data.chunks ?? [];

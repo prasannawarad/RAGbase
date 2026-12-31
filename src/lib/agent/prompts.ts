@@ -1,11 +1,13 @@
 /**
- * Prompts and fail-open parsers for the corrective-RAG agent (`src/lib/agent/graph.ts`).
+ * Plan/grade prompts and fail-open parsers for the corrective-RAG agent (`src/lib/agent/graph.ts`).
+ * The answer prompt is shared with /api/chat: `src/lib/llmSecurity/answer.ts`.
  *
  * Pure functions only — no LLM, network or DB — so every branch is unit-testable.
  * Every parser returns a safe default on malformed model output: the agent must degrade to
  * plain one-shot RAG, never fail the request, when the model ignores the JSON contract.
  */
 
+import { isolatedPrompt, oneLine, type LlmPrompt } from "@/lib/llmSecurity/prompt";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 /** Hard caps that bound worst-case token spend per question (free-tier budgets). */
@@ -62,14 +64,14 @@ export function uniqueQueries(queries: string[]): string[] {
 
 // ---------------------------------------------------------------- plan
 
-export function buildPlanPrompt(question: string): string {
-  return `You plan searches over a private document collection.
+const PLAN_INSTRUCTIONS = `You plan searches over a private document collection.
 
-Question: "${question}"
-
-If answering needs facts about more than one entity, document, step or time period, list up to 2 short, self-contained search queries — one per missing fact. Otherwise return an empty list. Do not answer the question.
+If answering the user's question needs facts about more than one entity, document, step or time period, list up to 2 short, self-contained search queries — one per missing fact. Otherwise return an empty list. Do not answer the question.
 
 Respond ONLY with JSON: {"sub_queries": ["...", "..."]}`;
+
+export function buildPlanPrompt(question: string): LlmPrompt {
+  return isolatedPrompt(PLAN_INSTRUCTIONS, (_quote, ask) => `Question:\n${ask(question)}\n\nRespond ONLY with the JSON.`);
 }
 
 /**
@@ -113,27 +115,24 @@ export function gradeWindow(pool: RetrievalResult[]): RetrievalResult[] {
   return pool.slice(0, AGENT_LIMITS.maxGradeChunks);
 }
 
-export function buildGradePrompt(question: string, window: RetrievalResult[]): string {
-  const passages = window
-    .map(
-      (c, i) =>
-        `[${i}] (${c.documentName}, chunk ${c.chunkIndex}) ${c.content
-          .slice(0, AGENT_LIMITS.gradePreviewChars)
-          .replace(/\s+/g, " ")}`
-    )
-    .join("\n\n");
-  return `You grade retrieved passages for a question-answering system.
-
-Question: "${question}"
-
-Passages:
-${passages}
+const GRADE_INSTRUCTIONS = `You grade retrieved passages for a question-answering system. The user message has the question and the numbered passages.
 
 1. "relevant": indices of passages that contain information needed to answer the question.
 2. "sufficient": true if the relevant passages together are enough to answer the question fully.
 3. "follow_up_query": if not sufficient, ONE short search query for the missing information; otherwise null.
 
 Respond ONLY with JSON: {"relevant": [0, 2], "sufficient": true, "follow_up_query": null}`;
+
+export function buildGradePrompt(question: string, window: RetrievalResult[]): LlmPrompt {
+  return isolatedPrompt(GRADE_INSTRUCTIONS, (quote, ask) => {
+    const passages = window
+      .map((c, i) => {
+        const preview = oneLine(c.content.slice(0, AGENT_LIMITS.gradePreviewChars), AGENT_LIMITS.gradePreviewChars);
+        return `[${i}]\n${quote(`(${oneLine(c.documentName)}, chunk ${c.chunkIndex}) ${preview}`)}`;
+      })
+      .join("\n\n");
+    return `Question:\n${ask(question)}\n\nPassages:\n${passages}\n\nRespond ONLY with the JSON.`;
+  });
 }
 
 /**
@@ -178,44 +177,4 @@ export function selectContext(
   const relevant = pool.filter((c) => keep.has(c.id));
   if (relevant.length) return relevant.slice(0, limit);
   return pool.slice(0, Math.min(limit, AGENT_LIMITS.fallbackContextChunks));
-}
-
-export type HistoryTurn = { role: "user" | "assistant"; text: string };
-
-/**
- * Same answer contract as the one-shot chat path (`RAGBase.tsx`): `[Source N]` citations,
- * then a trailing `<metadata>{...}</metadata>` block the UI parses.
- */
-export function buildAnswerPrompt(question: string, context: RetrievalResult[], history: HistoryTurn[] = []): string {
-  const contextBlock = context.length
-    ? context
-        .map(
-          (c, i) =>
-            `[Source ${i + 1}] (from: ${c.documentName}, chunk ${c.chunkIndex})\n${c.content}`
-        )
-        .join("\n\n")
-    : "(no relevant passages were found)";
-  const historyBlock = history.length
-    ? "\nRecent conversation:\n" + history.map((m) => `${m.role}: ${m.text}`).join("\n") + "\n"
-    : "";
-  return `You are RAGBase, a document intelligence assistant. Answer using ONLY the retrieved context.
-${historyBlock}
-Retrieved context:
----
-${contextBlock}
----
-
-Question: "${question}"
-
-Rules:
-1. Use ONLY information from the context above
-2. Cite sources using [Source N] inline throughout your answer
-3. If context is insufficient, say so clearly
-4. Be specific and thorough
-5. If sources conflict, mention the discrepancy
-
-Write your full answer first (natural language, with [Source N] citations inline).
-Then end your response with EXACTLY this block (replace values):
-
-<metadata>{"confidence": "high|medium|low", "sources_used": [1, 2], "key_entities": ["entity1", "entity2"], "follow_up_questions": ["q1", "q2", "q3"]}</metadata>`;
 }

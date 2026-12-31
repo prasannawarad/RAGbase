@@ -6,6 +6,7 @@
  *   npm run local -- npm run eval:seed -- --base http://localhost:3103
  *   ... -- --reset          delete and re-ingest these documents (e.g. after switching from mock
  *                           to real embeddings: unchanged text is otherwise deduplicated)
+ *   ... -- --dir evals/fixtures-redteam   seed another folder (use a separate account: see evals/README.md)
  *   ... -- --allow-remote   permit a non-local app or Supabase project
  *
  * Needs EVAL_EMAIL, EVAL_PASSWORD, the Supabase URL and anon key. The account is created if missing.
@@ -16,6 +17,7 @@ import path from "node:path";
 import { chunkText } from "../src/lib/chunker";
 import { argValue } from "./lib/args";
 import { loadEnvLocal } from "./lib/env";
+import { fetchPatiently } from "./lib/http";
 import { remoteTargets } from "./lib/localGuard";
 
 loadEnvLocal();
@@ -23,7 +25,7 @@ loadEnvLocal();
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const BASE = argValue("base", "http://localhost:3000").replace(/\/+$/, "");
-const FIXTURES = path.join(process.cwd(), "evals", "fixtures");
+const FIXTURES = path.resolve(argValue("dir", path.join("evals", "fixtures")));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Doc = { id: string; name: string; status: string };
@@ -58,21 +60,12 @@ async function signIn(url: string, anon: string, email: string, password: string
 
 /** fetch against the app, waiting out 429s, throwing on any other error status. */
 async function api<T>(route: string, init: RequestInit = {}): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${BASE}${route}`, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...authHeaders },
-    });
-    if (res.status === 429 && attempt < 10) {
-      const seconds = Number(res.headers.get("retry-after")) || 5;
-      if (seconds <= 120) {
-        await sleep(seconds * 1000);
-        continue;
-      }
-    }
-    if (!res.ok) throw new Error(`${init.method ?? "GET"} ${route} -> ${res.status}: ${await res.text()}`);
-    return (await res.json()) as T;
-  }
+  const { res } = await fetchPatiently(`${BASE}${route}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...authHeaders },
+  });
+  if (!res.ok) throw new Error(`${init.method ?? "GET"} ${route} -> ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
 }
 
 /** Calls the resumable process endpoint until the document is indexed. */
@@ -136,7 +129,7 @@ async function main() {
     if (duplicate && document.status === "indexed") console.log(`  already indexed: ${name}`);
     else await index(document);
   }
-  console.log(`Seeded ${files.length} documents for ${email}. Next: npm run eval:fixtures`);
+  console.log(`Seeded ${files.length} documents for ${email}. `);
 }
 
 main().catch((e) => {

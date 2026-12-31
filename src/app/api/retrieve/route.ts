@@ -159,7 +159,7 @@ async function retrieve(req: Request) {
     );
   } catch (e) {
     void reportError("retrieval failed", e);
-    trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
+    trace?.update({ output: { error: e instanceof Error ? e.name : "unknown" } }); // the message can quote content
     await flushTraces();
     return apiError(500, "internal_error", "Retrieval failed");
   }
