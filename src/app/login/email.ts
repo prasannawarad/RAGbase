@@ -18,9 +18,11 @@ export async function signInWithEmail(supabase: SupabaseClient, credentials: { e
   return readable(await supabase.auth.signInWithPassword(credentials));
 }
 
+/** `signedIn` is false when the project asks new users to confirm their email first: no session yet. */
 export async function signUpWithEmail(
   supabase: SupabaseClient,
   { email, password, redirectTo }: { email: string; password: string; redirectTo: string }
-) {
-  return readable(await supabase.auth.signUp({ email, password, options: { emailRedirectTo: redirectTo } }));
+): Promise<Result & { signedIn: boolean }> {
+  const result = await supabase.auth.signUp({ email, password, options: { emailRedirectTo: redirectTo } });
+  return { ...readable(result), signedIn: !result.error && result.data.session !== null };
 }

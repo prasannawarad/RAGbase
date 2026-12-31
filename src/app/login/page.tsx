@@ -25,19 +25,21 @@ export default function LoginPage() {
   // `busy` disables the buttons only after a render; two clicks before that would create two guests.
   const inFlight = useRef(false);
 
-  async function run(action: () => Promise<{ error: { message: string } | null }>, onDone?: () => void) {
+  const enterApp = () => {
+    router.replace("/");
+    router.refresh();
+  };
+
+  async function run<T extends { error: { message: string } | null }>(action: () => Promise<T>, onDone: (result: T) => void = enterApp) {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const { error: err } = await action();
-      if (err) {
-        setError(err.message);
-        return;
-      }
-      onDone ? onDone() : (router.replace("/"), router.refresh());
+      const result = await action();
+      if (result.error) setError(result.error.message);
+      else onDone(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
@@ -55,7 +57,7 @@ export default function LoginPage() {
     } else {
       void run(
         () => signUpWithEmail(supabase, { email, password, redirectTo: `${window.location.origin}/auth/callback` }),
-        () => setNotice("Check your inbox to confirm your email, then sign in.")
+        ({ signedIn }) => (signedIn ? enterApp() : setNotice("Check your inbox to confirm your email, then sign in."))
       );
     }
   }
