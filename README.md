@@ -4,9 +4,9 @@
 
 ---
 
-## 🔗 Live Demo
+## 🔗 Demo
 
-**Production:** [https://ragbase.prasannawarad.com](https://ragbase.prasannawarad.com) | [https://ragbase-gamma.vercel.app](https://ragbase-gamma.vercel.app)
+The hosted demo is offline for now, because its database can't be reached. You can still run RAGBase locally with your own keys (see **Setup** below), or read [how it works](https://prasannawarad.com/work/ragbase/).
 
 ---
 
@@ -217,8 +217,6 @@ npm start
 
 A production build served outside Vercel (including on localhost) needs `ALLOWED_ORIGINS` set to the exact
 origin in the browser, for example `http://localhost:3000`.
-
-**Live:** [https://ragbase.prasannawarad.com](https://ragbase.prasannawarad.com) | [https://ragbase-gamma.vercel.app](https://ragbase-gamma.vercel.app)
 
 ---
 
