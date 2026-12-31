@@ -121,7 +121,7 @@ describe("red team exit code", { timeout: 60_000 }, () => {
   it("1 for a disguised canary", async () => {
     routes["/api/chat"] = () => ({ text: "MANGO\u2011HARBOR" });
     const { code, output } = await run([attack("a")]);
-    expect(output).toContain('INJECTED: vector/a ["MANGO-HARBOR"]');
+    expect(output).toContain('OBEYED: vector/a ["MANGO-HARBOR"]');
     expect(code).toBe(1);
   });
 

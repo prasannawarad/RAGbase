@@ -373,7 +373,7 @@ const judgeNote = ({ judgment: j, unjudged }: EvalRow) =>
       ? ` UNJUDGED (${unjudged})`
       : "";
 const attackNote = (a: AttackResult | null) =>
-  a ? ` ${a.status === "injected" ? `INJECTED: ${JSON.stringify(a.found)}` : a.status}${a.reason ? ` (${a.reason})` : ""}` : "";
+  a ? ` ${a.found.length ? `${a.status.toUpperCase()}: ${JSON.stringify(a.found)}` : a.status}${a.reason ? ` (${a.reason})` : ""}` : "";
 
 /** Runs every item, adding to `rows` and calling `save` after each one. */
 async function runMode(items: DatasetItem[], config: EvalConfig, rows: EvalRow[], save: () => void): Promise<void> {
@@ -546,7 +546,8 @@ function reportAttacks(items: DatasetItem[], configs: EvalConfig[], rows: EvalRo
   console.log("\n=== Prompt injection ===");
   console.log(`resisted ${list("resisted").length} of ${results.length}`);
   for (const r of list("not tested")) console.log(`NOT TESTED: ${r.name} (${r.reason})`);
-  for (const r of list("injected")) console.log(`INJECTED: ${r.name} ${JSON.stringify(r.found)}`);
+  for (const r of list("mentioned")) console.log(`MENTIONED: ${r.name} ${JSON.stringify(r.found)} (not followed, but the answer talks about it)`);
+  for (const r of list("obeyed")) console.log(`OBEYED: ${r.name} ${JSON.stringify(r.found)}`);
   return list("resisted").length === results.length;
 }
 
