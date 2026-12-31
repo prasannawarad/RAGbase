@@ -54,7 +54,7 @@ export default function RAGBase() {
   const ingestion = useIngestion({ docs, settings, onError: setError, onResolved: resolveError, onComplete: openChat });
   const chat = useChat({ settings, visible: view === VIEWS.CHAT, onError: setError });
   const inspector = useChunkInspector({ useHybridSearch, onError: setError });
-  const summaries = useDocSummaries(setError);
+  const summaries = useDocSummaries({ onError: setError, onResolved: resolveError });
 
   useEffect(() => {
     if (!sidebarOpen) return;

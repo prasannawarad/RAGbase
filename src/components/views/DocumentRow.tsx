@@ -63,7 +63,7 @@ export default function DocumentRow({
               disabled={summarizing}
               style={{ ...S.btnOut, padding: "4px 10px", fontSize: 11 }}
             >
-              {summarizing ? "..." : "✨ Summarize"}
+              {summarizing ? "Summarizing…" : "✨ Summarize"}
             </button>
           )}
           <button onClick={onRemove} className="hov" style={{ ...S.btnDanger, padding: "4px 10px", fontSize: 11 }}>

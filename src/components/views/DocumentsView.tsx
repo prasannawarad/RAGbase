@@ -64,9 +64,9 @@ export default function DocumentsView({ docs, summaries, uploading, onFiles, onP
               doc={doc}
               index={i}
               summary={summaries.summaries[doc.id]}
-              summarizing={summaries.loading}
+              summarizing={summaries.loading.has(doc.id)}
               onRetry={() => onRetry(doc.id)}
-              onSummarize={() => void summaries.summarize(doc.id)}
+              onSummarize={() => void summaries.summarize(doc)}
               onRemove={() => onRemove(doc)}
             />
           ))}

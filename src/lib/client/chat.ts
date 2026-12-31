@@ -8,6 +8,9 @@ import type { RetrievalResult } from "@/lib/retrievalResult";
 /** What /api/chat answers from: the server loads these chunks and numbers them [Source N] in this order. */
 export type ChatQuestion = { question: string; chunkIds: string[]; history: ChatTurn[] };
 
+/** What /api/chat answers, with status 200, when no model could summarize. It is a failure, not a summary. */
+const SUMMARY_UNAVAILABLE = "Summary unavailable. Please try again later.";
+
 /** Document summary: plain JSON. RAG chat uses streaming text from the same endpoint. */
 export async function fetchSummary(documentId: string): Promise<DocSummary> {
   let res: Response;
@@ -32,6 +35,7 @@ export async function fetchSummary(documentId: string): Promise<DocSummary> {
     throw new Error(msg);
   }
   if (data.mode !== "summary") throw new Error("Unexpected summary response");
+  if (data.summary === SUMMARY_UNAVAILABLE) throw new Error("the AI models did not answer. Please try again in a moment.");
   const { mode: _mode, ...summary } = data;
   return summary;
 }
