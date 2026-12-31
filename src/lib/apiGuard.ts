@@ -146,6 +146,12 @@ export function guardDailyBudget(userId: string, name: string, perDay: number): 
   return guardUser(userId, { name: `${name}-daily`, limit: perDay, windowMs: DAY_MS });
 }
 
+/** The one per-user daily budget for LLM use, shared by every route that calls a model (DAILY_CHAT_LIMIT). */
+export function guardLlmBudget(userId: string): Promise<NextResponse | null> {
+  const limit = Number(process.env.DAILY_CHAT_LIMIT);
+  return guardDailyBudget(userId, "chat", Number.isFinite(limit) && limit > 0 ? limit : 300);
+}
+
 function tooMany(retryAfter: number): NextResponse {
   const res = apiError(429, "rate_limited", "Too many requests. Please slow down.", { retryAfter });
   res.headers.set("Retry-After", String(retryAfter));
