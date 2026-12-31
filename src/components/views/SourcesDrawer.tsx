@@ -134,7 +134,7 @@ export default function SourcesDrawer({
                         );
                       })()}
                     </div>
-                    <div className="mt-2 text-xs leading-relaxed text-[var(--text)]">
+                    <div className="mt-2 text-xs leading-relaxed text-[var(--text)] [overflow-wrap:anywhere]">
                       {c.contentSnippet}
                     </div>
                   </button>

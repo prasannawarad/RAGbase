@@ -22,7 +22,7 @@ export default function ProcessingPanel({ ingestion: { step, progress, log, stop
             Pipeline Log
           </div>
           {log.map((l, i) => (
-            <div key={i} style={{ fontSize: 11, color: l.msg.startsWith("ERROR") ? "var(--danger)" : "var(--text)", marginBottom: 3, fontFamily: "var(--font-mono), ui-monospace, monospace", lineHeight: 1.4 }}>
+            <div key={i} style={{ fontSize: 11, color: l.msg.startsWith("ERROR") ? "var(--danger)" : "var(--text)", marginBottom: 3, fontFamily: "var(--font-mono), ui-monospace, monospace", lineHeight: 1.4, overflowWrap: "anywhere" }}>
               <span style={{ color: "var(--border2)", marginRight: 6 }}>{l.time}</span>{l.msg}
             </div>
           ))}

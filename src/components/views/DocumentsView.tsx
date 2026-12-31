@@ -57,7 +57,7 @@ export default function DocumentsView({ docs, summaries, uploading, onFiles, onP
           </div>
         )
       ) : (
-        <div style={{ display: "grid", gap: 10 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 10 }}>
           {docs.documents.map((doc, i) => (
             <DocumentRow
               key={doc.id}
