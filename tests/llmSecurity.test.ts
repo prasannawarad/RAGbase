@@ -188,6 +188,10 @@ describe("answer filter", () => {
     ["A [Source No. 9] (Source 9) [ Source 9 ] [Source \uff19] [Source #9]", "A", 5],
     ["A (Source 1) [Source No. 2]", "A (Source 1) [Source No. 2]", 0],
     [`A [Source${" ".repeat(210)}9] b`, "A b", 1],
+    // R3: 【】 around a heading number, a quantity or a time.
+    ["【1】概要\n【4】付録", "【1】概要\n【4】付録", 0],
+    ["今【100】個 【10:30】【１０：３０】 【3.5】倍 【1,000】", "今【100】個 【10:30】【１０：３０】 【3.5】倍 【1,000】", 0],
+    ["[Source: 2019-2021] [Source: 2019–2021]", "[Source: 2019-2021] [Source: 2019–2021]", 0],
     // Text that only looks like one.
     ["[Source: 2023] (Source, 2019) cfg[source 5] [Source 3-1]", "[Source: 2023] (Source, 2019) cfg[source 5] [Source 3-1]", 0],
     ["[Source: 9] soup[Source 9]", " soup", 2],

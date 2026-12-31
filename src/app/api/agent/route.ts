@@ -87,6 +87,7 @@ async function agent(req: Request) {
         const docs = useHybrid
           ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
           : await vectorSearch(supabase, embedding, topK, filterDocumentId);
+        abort.signal.throwIfAborted();
         return await vectorDocsToRetrievalResults(supabase, docs);
       } catch (e) {
         if (abort.signal.aborted) throw e;

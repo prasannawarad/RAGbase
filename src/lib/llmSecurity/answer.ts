@@ -103,6 +103,8 @@ export const FIXED_ANSWERS = {
   unavailable: `The answer could not be generated right now. Please try again or check server configuration.\n\n${NO_METADATA}`,
   /** No passages to answer from. Sent without an LLM call: with no context there is nothing to ground an answer in. */
   nothingFound: `I found nothing in your documents to answer this from. Try rephrasing the question, or check that the right document is uploaded and indexed.\n\n${NO_METADATA}`,
+  /** Chunks were found, but none can be read any more. Same text for deleted chunks and other users' ids. */
+  sourcesGone: `The passages for this answer are no longer available. Please ask the question again.\n\n${NO_METADATA}`,
   /** Agent only: "nothing found" would be a false claim. */
   searchFailed: `Your documents could not be searched right now. Please try again.\n\n${NO_METADATA}`,
 } as const;

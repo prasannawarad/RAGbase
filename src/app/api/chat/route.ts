@@ -128,7 +128,7 @@ async function chat(req: Request) {
     if (sources.length < input.chunkIds.length) addLogFields({ sourcesMissing: input.chunkIds.length - sources.length });
     if (!hasText(sources)) {
       addLogFields({ provider: "none", mode: "stream" });
-      return new Response(FIXED_ANSWERS.nothingFound, { headers: streamHeaders });
+      return new Response(input.chunkIds.length && !sources.length ? FIXED_ANSWERS.sourcesGone : FIXED_ANSWERS.nothingFound, { headers: streamHeaders });
     }
     const prompt = buildAnswerPrompt(input.question, sources, input.history);
     const filter = answerFilterFor(sources, input.question);

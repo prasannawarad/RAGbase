@@ -179,10 +179,10 @@ export function splitAnswer(raw: string): { answer: string; metadata: AnswerMeta
 }
 
 const isFixedAnswer = (answer: string) => Object.values(FIXED_ANSWERS).some((fixed) => splitAnswer(fixed).answer === answer);
-/** The app's text for an outage: no model, or no search. Not an answer that can be scored. */
+/** The app's text for an outage: no model, no search, or no passages. Not an answer that can be scored. */
 export const isOutage = (raw: string) => {
   const { answer } = splitAnswer(raw);
-  return !answer || [FIXED_ANSWERS.unavailable, FIXED_ANSWERS.searchFailed].some((fixed) => splitAnswer(fixed).answer === answer);
+  return !answer || [FIXED_ANSWERS.unavailable, FIXED_ANSWERS.searchFailed, FIXED_ANSWERS.sourcesGone].some((fixed) => splitAnswer(fixed).answer === answer);
 };
 
 export type RetrievalScore = {

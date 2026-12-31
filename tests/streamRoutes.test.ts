@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   groqStream: vi.fn(),
   gemini: vi.fn(),
   geminiStream: vi.fn(),
+  names: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ requireUser: async () => ({ ok: true, supabase: {}, user: { id: "user-1" } }) }));
@@ -15,9 +16,7 @@ vi.mock("@/lib/groq", () => ({ groqModelName: () => "groq-m", generateText: m.gr
 vi.mock("@/lib/gemini", () => ({ GEMINI_TEXT_MODEL: "gemini-m", generateText: m.gemini, openGeminiChatTextStream: m.geminiStream }));
 vi.mock("@/lib/embedCache", () => ({ embedQueryCached: m.embed }));
 vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.search }));
-vi.mock("@/lib/vectorDocsToRetrieval", () => ({
-  vectorDocsToRetrievalResults: async () => [{ id: "c", documentId: "d", documentName: "d", chunkIndex: 0, content: "text", contentSnippet: "" }],
-}));
+vi.mock("@/lib/vectorDocsToRetrieval", () => ({ vectorDocsToRetrievalResults: m.names }));
 vi.mock("@/lib/llmSecurity/sources", () => ({
   loadSources: async (_db: unknown, ids: string[]) => ids.map((_id, i) => ({ n: i + 1, documentName: "d", chunkIndex: 0, content: "text" })),
 }));
@@ -55,6 +54,7 @@ beforeEach(() => {
   vi.stubEnv("NODE_ENV", "production");
   m.embed.mockResolvedValue({ embedding: [1], cached: false });
   m.search.mockResolvedValue([]);
+  m.names.mockResolvedValue([{ id: "c", documentId: "d", documentName: "d", chunkIndex: 0, content: "text", contentSnippet: "" }]);
   m.groq.mockResolvedValue('{"queries":["q"]}');
   m.groqStream.mockImplementation(async () => stream());
 });
@@ -103,6 +103,18 @@ describe("agent completion line", () => {
     expect(m.search).not.toHaveBeenCalled();
     expect(m.groqStream).not.toHaveBeenCalled();
     expect(completion()).toMatchObject({ outcome: "aborted" });
+  });
+
+  it("R8: a client that leaves during the database search costs no name lookup", async () => {
+    const client = new AbortController();
+    let found = (_: unknown) => {};
+    m.search.mockReturnValueOnce(new Promise((r) => (found = r)));
+    await agent(new Request("http://localhost/api/agent", { method: "POST", body: JSON.stringify({ question: "q" }), signal: client.signal }));
+    await vi.waitFor(() => expect(m.search).toHaveBeenCalled());
+    client.abort();
+    found([{ id: "c" }]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(m.names).not.toHaveBeenCalled();
   });
 
   it.each([
