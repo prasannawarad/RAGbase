@@ -6,6 +6,8 @@
 
 /** Ends a URL: spaces, quotes, angle and square brackets, table bars, and CJK punctuation. */
 const URL_CHAR = "[^\\s<>\"'`|\\\\\\[\\]\u3010\u3011\uff3b\uff3d\uff08\uff09\u3001\u3002\uff0c\u201c\u201d\u2018\u2019\u00ab\u00bb]";
+/** Could this continue a URL that stands right before it? */
+export const isUrlChar = (c: string) => new RegExp(`^${URL_CHAR}`).test(c);
 export const SCHEMES = ["https://", "http://", "ftp://", "wss://", "ws://", "file://"];
 /** `https://...` at the current position. */
 export const FULL_URL = new RegExp(`(?:https?|ftp|wss?|file)://${URL_CHAR}*`, "iy");

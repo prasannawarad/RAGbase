@@ -403,6 +403,29 @@ describe("addresses in an answer", () => {
     expect(run(`a \` b ${META}`).out).toBe(`a \` b ${CLEAN_META}`);
   });
 
+  const SOUP = "https://en.example.org/wiki/Soup_(food)";
+  it.each([
+    ["given", `[Source 1](${SOUP})`, `[Source 1](${SOUP})`],
+    ["never given", `See [Source 9](${SOUP}).`, `See (${SOUP}).`],
+  ])("N7: a link labelled with a citation that was %s", (_name, text, expected) => {
+    expect(links(text)).toBe(expected);
+  });
+
+  it.each([
+    ["CJK text", `${SOUP}[Source 9]\u65e5\u672c`, `${SOUP} \u65e5\u672c`],
+    ["CJK text after a full stop", `${SOUP}[Source 9].\u65e5`, `${SOUP}. \u65e5`],
+    ["an emoji", `${SOUP}[Source 9]\u{1f600}`, `${SOUP} \u{1f600}`],
+    ["a symbol", `${SOUP}[Source 9]&x=1 ${SOUP}[Source 9]-`, `${SOUP} &x=1 ${SOUP} -`],
+  ])("N4: %s does not join a permitted address when a citation between them goes", (_name, text, expected) => {
+    expect(links(text)).toBe(expected);
+  });
+
+  it("N4: CJK punctuation and text after an address stay as they are", () => {
+    const text = `${SOUP}\u3002\u6b21 ${SOUP}\u3001\u53c2\u7167\u3002 \u300c${SOUP}\u300d\u306f \u65e5\u672c[Source 1]\u8a9e`;
+    expect(links(text.replace(/\u300c|\u300d/g, " "))).toBe(text.replace(/\u300c|\u300d/g, " "));
+    expect(links("\u65e5\u672c[Source 9]\u8a9e")).toBe("\u65e5\u672c\u8a9e");
+  });
+
   it("a URL typed in the question, or in a file name, may be repeated", () => {
     expect(run("It is https://a.example/x?y=1.", [1], ["What is https://a.example/x?y=1?"]).out).toBe("It is https://a.example/x?y=1.");
   });

@@ -11,7 +11,7 @@
  */
 import { LIMITS } from "@/lib/api/schemas";
 import type { AnswerSource } from "./answer";
-import { FULL_URL, GLUED_URL, HOST, looksLikeTarget, SCHEMES, splitTrailing, TAIL, urlsIn, visible, WORD_CHAR, type AllowedUrls } from "./links";
+import { FULL_URL, GLUED_URL, HOST, isUrlChar, looksLikeTarget, SCHEMES, splitTrailing, TAIL, urlsIn, visible, WORD_CHAR, type AllowedUrls } from "./links";
 import { parseAnswerMetadata, type AnswerMetadata } from "./metadata";
 
 const OPEN = "<metadata>";
@@ -120,9 +120,11 @@ function splitMetadata(rest: string): { before: string; json: string | null; aft
 /**
  * Removing something puts its neighbours side by side, and `https:[//evil.example/x](//y)` or
  * `<allowed URL>[data](//y)` would become an address that was never checked. So text that follows such a
- * seam gets a space when it could continue an address. After an allowed URL an opening bracket could too.
+ * seam gets a space when it could continue an address. After an allowed URL an opening bracket could too, and
+ * right after it ("url") anything but the punctuation that ends a sentence.
  */
-type Seam = "" | "removed" | "url";
+type Seam = "" | "removed" | "url" | "after-url";
+const SENTENCE_END = /^[.,;:!?*_~)]*/;
 const NO_CONTINUATION = /^[^\p{L}\p{N}%/\s<>]*/u;
 const NO_URL_CONTINUATION = /^[^\p{L}\p{N}%/\s<>[(【［（|\\]*/u;
 const CONTINUES = /[^\s<>\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
@@ -193,8 +195,9 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       dropped.links++;
       return "";
     }
-    const text = parseCitation(`[${label}]`) ? inner(`[${label}]`) : inner(label!);
-    if (spelling !== null) return `[${text}](${open}${spelling}${title})`;
+    const cited = parseCitation(`[${label}]`) !== null;
+    const text = inner(cited ? `[${label}]` : label!);
+    if (spelling !== null) return `${cited ? text : `[${text}]`}(${open}${spelling}${title})`;
     dropped.links++;
     return text;
   }
@@ -212,8 +215,17 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
     const pass = (text: string) => {
       if (gap) seam = "";
       if (seam === "removed" && text.startsWith("[")) seam = "";
-      if (seam && text) {
-        const skip = text.match(seam === "url" ? NO_URL_CONTINUATION : NO_CONTINUATION)![0].length;
+      if (seam === "url" && text) {
+        const end = text.match(SENTENCE_END)![0].length;
+        if (end < text.length) {
+          if (isUrlChar(text[end]!)) {
+            text = `${text.slice(0, end)} ${text.slice(end)}`;
+            seam = "";
+          } else seam = "after-url";
+        }
+      }
+      if (seam && seam !== "url" && text) {
+        const skip = text.match(seam === "after-url" ? NO_URL_CONTINUATION : NO_CONTINUATION)![0].length;
         if (skip < text.length) {
           if (CONTINUES.test(text[skip]!)) text = `${text.slice(0, skip)} ${text.slice(skip)}`;
           seam = "";
@@ -231,7 +243,7 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       else {
         gap = "";
       }
-      if (after && seam !== "url") seam = after;
+      if (after && (after === "url" || !seam.endsWith("url"))) seam = after;
       at += length;
       last = buf[at - 1]!;
       word = "";
