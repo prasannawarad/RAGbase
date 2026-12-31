@@ -65,13 +65,14 @@ export function parseAnswerMetadata(json: string): AnswerMetadata {
 }
 
 /** Null when there is no usable summary text at all. */
-export function parseSummary(raw: string): SummaryOutput | null {
+/** @param clean Applied to every text the user is shown. */
+export function parseSummary(raw: string, clean: (text: string) => string = (t) => t): SummaryOutput | null {
   const o = parseObject(raw);
   if (typeof o.summary !== "string" || !o.summary.trim()) return null;
   return {
-    summary: o.summary.trim(),
-    topics: strings(o.topics, 20, 120),
-    key_entities: strings(o.key_entities, 30, 120),
+    summary: clean(o.summary.trim()),
+    topics: strings(o.topics, 20, 120).map(clean),
+    key_entities: strings(o.key_entities, 30, 120).map(clean),
     sentiment: oneOf(o.sentiment, ["positive", "neutral", "negative"], "neutral"),
     complexity: oneOf(o.complexity, ["basic", "intermediate", "advanced"], "intermediate"),
   };

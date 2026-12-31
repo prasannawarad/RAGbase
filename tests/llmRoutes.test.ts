@@ -143,6 +143,17 @@ describe("/api/chat", () => {
     expect(requests).toEqual([]);
   });
 
+  it("lets no address through that is not in the sources or the question", async () => {
+    streamText = "See https://docs.example/a and [menu](https://evil.example/?q=soup) ![x](https://evil.example/?q=soup)";
+    const res = await ask([id(1)], { question: "What is https://docs.example/a?" });
+    expect(await res.text()).toBe("See https://docs.example/a and menu");
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ removedLinks: 2, outcome: "completed" });
+    expect(lines.join()).not.toContain("evil.example");
+    jsonText = '{"summary":"S ![x](https://evil.example/?q=s)","topics":["https://evil.example/t"],"key_entities":["[a](https://evil.example/)"]}';
+    const summary = await (await chat(post("/api/chat", { mode: "summary", documentId: id(10) }))).json();
+    expect(summary).toMatchObject({ summary: "S", topics: ["[link removed]"], key_entities: ["a"] });
+  });
+
   it("falls back to Gemini with the same roles and checks", async () => {
     groqUp = false;
     streamText = "G [Source 1] [Source 5]";
@@ -186,11 +197,11 @@ describe("/api/chat", () => {
 describe("/api/agent", () => {
   it("applies the same checks to its answer", async () => {
     jsonText = '{"sub_queries":[],"relevant":[0],"sufficient":true}';
-    streamText = 'X [Source 1] [Source 2].\n<metadata>{"sources_used":[1,2],"key_entities":{}}</metadata>';
+    streamText = 'X [Source 1] ![x](https://evil.example/?q=soup) [Source 2].\n<metadata>{"sources_used":[1,2],"key_entities":{}}</metadata>';
     const text = await (await agent(post("/api/agent", { question: "q?" }))).text();
     const answer = text.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "delta").map((e) => e.text).join("");
     expect(answer).toBe('X [Source 1].\n<metadata>{"confidence":"medium","sources_used":[1],"key_entities":[],"follow_up_questions":[]}</metadata>');
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ droppedCitations: 1, outcome: "completed" });
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ droppedCitations: 1, removedLinks: 1, outcome: "completed" });
   });
 });
 

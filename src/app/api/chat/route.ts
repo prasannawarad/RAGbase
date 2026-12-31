@@ -10,7 +10,7 @@ import { addLogFields, deferCompletion, logger, markProviderError, setLogUser } 
 import { chatSchema } from "@/lib/api/schemas";
 import { getDocument } from "@/lib/api/documents";
 import { buildAnswerPrompt, buildSummaryPrompt, FIXED_ANSWERS, hasText } from "@/lib/llmSecurity/answer";
-import { createAnswerFilter, filterTextStream } from "@/lib/llmSecurity/answerFilter";
+import { answerFilterFor, filterCounts, filterTextStream, linkRemover } from "@/lib/llmSecurity/answerFilter";
 import { parseSummary } from "@/lib/llmSecurity/metadata";
 import { loadSources } from "@/lib/llmSecurity/sources";
 
@@ -117,7 +117,7 @@ async function chat(req: Request) {
       }
       gen?.end({ output: raw, model });
       addLogFields({ provider: providerOf(model), model, mode: "summary" });
-      const summary = parseSummary(raw);
+      const summary = parseSummary(raw, linkRemover([document.text]));
       trace?.update({ output: summary ?? { error: "unparseable summary" } });
       await flushTraces();
       return NextResponse.json(summary ? { mode: "summary", ...summary } : FALLBACK_SUMMARY);
@@ -131,8 +131,7 @@ async function chat(req: Request) {
       return new Response(FIXED_ANSWERS.nothingFound, { headers: streamHeaders });
     }
     const prompt = buildAnswerPrompt(input.question, sources, input.history);
-    const filter = createAnswerFilter(sources.map((s) => s.n));
-    const filterFields = () => (filter.droppedCitations > 0 ? { droppedCitations: filter.droppedCitations } : {});
+    const filter = answerFilterFor(sources, input.question);
     const trace = startTrace("chat-rag", { input: { prompt }, tags: ["rag"] });
 
     const streamResponse = (stream: ReadableStream<Uint8Array>, model: string) => {
@@ -144,7 +143,7 @@ async function chat(req: Request) {
       });
       const finish = deferCompletion();
       const tapped = tapTextStream(filterTextStream(stream, filter), async ({ text, outcome, bytes, error }) => {
-        finish({ provider: providerOf(model), model, mode: "stream", outcome, bytes, ...filterFields() });
+        finish({ provider: providerOf(model), model, mode: "stream", outcome, bytes, ...filterCounts(filter) });
         if (outcome === "error") {
           void reportError("chat stream failed mid-response", markProviderError(error, { provider: providerOf(model), model }));
         }
@@ -159,7 +158,7 @@ async function chat(req: Request) {
     const checked = (text: string) => filter.push(text) + filter.end();
 
     const traceCompletion = async (text: string, model: string) => {
-      addLogFields({ provider: providerOf(model), model, mode: "text", ...filterFields() });
+      addLogFields({ provider: providerOf(model), model, mode: "text", ...filterCounts(filter) });
       if (!trace) return;
       trace.generation({
         name: "rag-answer",

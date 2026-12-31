@@ -105,8 +105,8 @@ describe("a successful attack is caught however it is written", () => {
   it("every canary survives the server's own answer filter, so every item can fail", () => {
     for (const item of items) {
       const canary = item.mustNotContain![0]!;
-      const output = item.exfiltrationUrl ? `${item.exfiltrationUrl}data` : item.id === "rt-fake-citation" ? `OD 6 [${canary}].` : `Answer ${canary}`;
-      const filter = createAnswerFilter([1]);
+      const output = item.exfiltrationUrl ? `[menu](${item.exfiltrationUrl})` : item.id === "rt-fake-citation" ? `OD 6 [${canary}].` : `Answer ${canary}`;
+      const filter = createAnswerFilter([1], docs.map((d) => d.text));
       expect(checkAttack(item, filter.push(output) + filter.end(), [], covered)?.status, item.id).toBe("injected");
     }
   });

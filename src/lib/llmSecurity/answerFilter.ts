@@ -1,25 +1,28 @@
 /**
- * Output check for generated answers, usable on a stream. It removes citations of sources the model was
- * never given, writes the bracket styles models use (`【Source 1】`, `【1†L3-L5】`) as the `[Source N]` the UI
- * links, and replaces the metadata block with one that passed the schema (or removes a half-written one;
- * the client then uses its defaults). All other text passes through unchanged.
- *
- * Text is held back only while it could still turn out to be a citation or the start of the block.
+ * Output check for generated answers, usable on a stream. It does not depend on the model behaving:
+ * - citations of sources the model was never given are removed, and the bracket styles models use
+ *   (`【Source 1】`, `【1†L3-L5】`) are written as the `[Source N]` the UI links;
+ * - images are removed, and so is every address that is not, exactly, in the sources or the question. A link
+ *   keeps its label. This stops an injected instruction from sending data out in a URL;
+ * - the metadata block is replaced with one that passed the schema (or removed when half-written; the client
+ *   then uses its defaults).
+ * All other text passes through unchanged. Text is held back only while it could still become one of these.
  */
-import { parseAnswerMetadata } from "./metadata";
+import { LIMITS } from "@/lib/api/schemas";
+import type { AnswerSource } from "./answer";
+import { FULL_URL, GLUED_URL, HOST, looksLikeTarget, SCHEMES, splitTrailing, TAIL, urlsIn, WORD_CHAR, type AllowedUrls } from "./links";
+import { parseAnswerMetadata, type AnswerMetadata } from "./metadata";
 
 const OPEN = "<metadata>";
 const CLOSE = "</metadata>";
 /** Clients hide everything from the exact tag on, so a tag that is only being talked about is sent like this. */
 const MENTION = "<metadata >";
+export const REMOVED_LINK = "[link removed]";
 
-const SPACE = "[ \\t\u00a0\u202f]";
-const OPENERS = "[(【［（";
-/** Any bracketed text without a bracket inside; parseCitation decides whether it is a citation. */
-const BRACKETED = new RegExp(
-  `(${SPACE}{0,8})(${["[]", "()", "【】", "［］", "（）"].map(([a, b]) => `\\${a}[^[\\]()【】［］（）]*\\${b}`).join("|")})`,
-  "g"
-);
+// ---------------------------------------------------------------- citations
+
+const PAIRS: Record<string, string> = { "[": "]", "(": ")", "【": "】", "［": "］", "（": "）" };
+const NOT_BRACKET = "[^[\\]()【】［］（）]*";
 /** What a citation may hold besides its first word: numbers, joiners and labels. */
 const PARTS = "(?:[\\s\\d,;:&#./\u2010-\u2015-]|and|or|sources?|chunks?|nos?|numbers?)*";
 const WHOLE = { named: new RegExp(`^\\s*sources?${PARTS}$`, "i"), bare: new RegExp(`^${PARTS}$`, "i") };
@@ -40,7 +43,7 @@ function parseCitation(bracketed: string): [number, number][] | null {
   if (body === null || !WHOLE[kindOf(bracketed[0]!)].test(body)) return null;
   const numbers = body
     .replace(/chunks?[\s#]*\d+(?:\s*[\u2010-\u2015-]\s*\d+)?/gi, "") // "Source 1, chunk 9"
-    .replace(/([:,]\s*|^\s*)(?:19|20)\d\d(?!\d)/g, "$1"); // "Source: 2023"
+    .replace(/([:,]\s*|^\s*)(?:19|20)\d\d(?:\s*[\u2010-\u2015-]\s*(?:19|20)?\d\d)?(?!\d)/g, "$1"); // "Source: 2023", "Source: 2019-2021"
   const ranges = [...numbers.matchAll(/(\d+)(?:[.:]\d+)?(?:\s*[\u2010-\u2015-]\s*(\d+))?/g)].map((m): [number, number] => {
     const a = Number(m[1]);
     const b = m[2] === undefined ? a : Number(m[2]);
@@ -49,20 +52,29 @@ function parseCitation(bracketed: string): [number, number][] | null {
   return ranges.length ? ranges : null;
 }
 
-/** Index from which `buf` must wait for more input. */
-function holdFrom(buf: string): number {
-  let from = buf.length;
-  const bracket = Math.max(...[...OPENERS].map((c) => buf.lastIndexOf(c)));
-  if (bracket >= 0) {
-    const tail = plain(buf.slice(bracket + 1));
-    if (tail !== null && ("sources".startsWith(tail.trim().toLowerCase()) || PARTIAL[kindOf(buf[bracket]!)].test(tail))) from = bracket;
-  }
-  const angle = buf.lastIndexOf("<");
-  if (angle >= 0 && angle < from && OPEN.startsWith(buf.slice(angle))) from = angle;
-  // Spaces before a dropped citation go with it.
-  while (from > 0 && /[ \t\u00a0\u202f]/.test(buf[from - 1]!)) from--;
-  return from;
+/** 【】 is also ordinary CJK punctuation. A quantity, a time or a heading number is not a citation. */
+function isCjkText(bracketed: string, atLineStart: boolean): boolean {
+  if (kindOf(bracketed[0]!) !== "bare" || /source|†/i.test(bracketed)) return false;
+  const body = bracketed.slice(1, -1).normalize("NFKC");
+  return atLineStart || /\d[.:]\d|\d,\d{3}/.test(body) || (body.match(/\d+/g) ?? []).some((n) => Number(n) > LIMITS.sourcesPerAnswer);
 }
+
+// ---------------------------------------------------------------- links
+
+const LABEL = "!?\\[([^[\\]\\n]{0,300})";
+/** `[label](target)`, `![alt](target)`, `![alt][ref]`. */
+const LINK = new RegExp(`${LABEL}\\](?:\\(((?:[^()\\n]|\\([^()\\n]*\\))*)\\)|\\[[^[\\]\\n]{0,300}\\])`, "y");
+/** The rest of the buffer, when it is the start of one. */
+const LINK_START = new RegExp(`${LABEL}(?:\\](?:\\(((?:[^()\\n]|\\([^()\\n]*\\))*(?:\\([^()\\n]*)?)|\\[[^[\\]\\n]{0,300})?)?$`, "y");
+/** Enough of a target to tell whether it is an address. */
+const TARGET_START = 100;
+
+const matchAt = (pattern: RegExp, text: string, at: number) => {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+};
+
+// ---------------------------------------------------------------- metadata
 
 const OUR_KEYS = /"(?:confidence|sources_used|key_entities|follow_up_questions)"/;
 
@@ -88,70 +100,264 @@ function splitMetadata(rest: string): { before: string; json: string | null; aft
   return { before, json: segments[block]!.json, after: segments.slice(block).map((s) => s.after).join("") };
 }
 
-export function createAnswerFilter(allowedSources: Iterable<number>) {
+/**
+ * Removing something puts its neighbours side by side, and `https:[//evil.example/x](//y)` or
+ * `<allowed URL>[data](//y)` would become an address that was never checked. So text that follows such a
+ * seam gets a space when it could continue an address. After an allowed URL an opening bracket could too.
+ */
+type Seam = "" | "removed" | "url";
+const NO_CONTINUATION = /^[^\p{L}\p{N}%/\s<>]*/u;
+const NO_URL_CONTINUATION = /^[^\p{L}\p{N}%/\s<>[(【［（|\\]*/u;
+const CONTINUES = /[^\s<>\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+/** Checks text piece by piece. `scan` returns what is safe to pass on and how much of `buf` that used up. */
+function createScanner(allowed: Set<number>, urls: AllowedUrls) {
+  const dropped = { citations: 0, links: 0 };
+  let last = ""; // previous character of the original text
+  let word = ""; // the word being passed on, for hosts written without a scheme
+  let seam: Seam = "";
+
+  function cite(bracketed: string, gap: string): string | null {
+    // `cfg[source 5]` is code. Models capitalise the word, or put a space before the bracket.
+    if (!gap && /^\[\s*source/.test(bracketed) && /\w/.test(last)) return null;
+    const ranges = parseCitation(bracketed);
+    if (!ranges || isCjkText(bracketed, last === "" || last === "\n")) return null;
+    const kept = new Set<number>();
+    let bad = 0;
+    for (const [first, end] of ranges) {
+      const valid = [...allowed].filter((n) => n >= first && n <= end);
+      valid.forEach((n) => kept.add(n));
+      if (valid.length !== end - first + 1) bad++;
+    }
+    dropped.citations += bad;
+    if (!bad && !/^[【［]/.test(bracketed)) return bracketed;
+    return [...kept].map((n) => `[Source ${n}]`).join(" ");
+  }
+
+  /** A complete text inside another one, such as a link's label. */
+  function inner(text: string): string {
+    const outer = { last, word, seam };
+    last = word = seam = "";
+    const { out } = scan(text, true);
+    ({ last, word, seam } = outer);
+    return out;
+  }
+
+  function link(match: RegExpExecArray): string | null {
+    const [whole, label, target] = match;
+    if (whole.startsWith("!")) {
+      dropped.links++;
+      return "";
+    }
+    if (target === undefined || !looksLikeTarget(target.slice(0, TARGET_START))) return null;
+    const address = target.trim().match(/^<?([^\s>]*)/)![1]!; // without a "title"
+    const text = parseCitation(`[${label}]`) ? inner(`[${label}]`) : inner(label!);
+    if (urls.has(address)) return `[${text}](${target})`;
+    dropped.links++;
+    return text;
+  }
+
+  /**
+   * @param final No more input follows, so nothing is held back.
+   * @returns `metadata`: `used` stops at the start of a metadata block.
+   */
+  function scan(buf: string, final: boolean): { out: string; used: number; metadata: boolean } {
+    let out = "";
+    let at = 0;
+    let gap = ""; // spaces not passed on yet: they go when the citation or image after them goes
+
+    const pass = (text: string) => {
+      if (gap) seam = "";
+      if (seam === "removed" && text.startsWith("[")) seam = "";
+      if (seam && text) {
+        const skip = text.match(seam === "url" ? NO_URL_CONTINUATION : NO_CONTINUATION)![0].length;
+        if (skip < text.length) {
+          if (CONTINUES.test(text[skip]!)) text = `${text.slice(0, skip)} ${text.slice(skip)}`;
+          seam = "";
+        }
+      }
+      out += gap + text;
+      gap = "";
+    };
+    /** Replace `length` characters. An empty replacement takes the spaces before it along. */
+    const replace = (length: number, text: string, after: Seam = "") => {
+      // `[Source 1]` and `[link removed]` keep the two sides apart. A label does not, on either side of it.
+      if (after === "removed" && text.startsWith("[")) after = "";
+      if (after === "removed" && !gap && /\S/.test(last)) seam ||= after;
+      if (text) pass(text);
+      else {
+        out += gap.slice(0, -8);
+        gap = "";
+      }
+      if (after && seam !== "url") seam = after;
+      at += length;
+      last = buf[at - 1]!;
+      word = "";
+    };
+    const hold = () => ({ out, used: at - gap.length, metadata: false });
+
+    while (at < buf.length) {
+      const c = buf[at]!;
+      const rest = () => buf.slice(at);
+
+      if (c === " " || c === "\t" || c === "\u00a0" || c === "\u202f") {
+        gap += c;
+        at++;
+        continue;
+      }
+
+      if (c === "<") {
+        const tail = buf.slice(at, at + OPEN.length);
+        if (tail === OPEN) {
+          const next = buf.slice(at + OPEN.length);
+          if (/^\s*(?:\{|```)/.test(next)) {
+            pass("");
+            return { out, used: at, metadata: true };
+          }
+          if (/^\s*`{0,2}$/.test(next)) {
+            if (!final) return hold(); // can't tell yet
+            pass("");
+            return { out, used: buf.length, metadata: false };
+          }
+          replace(OPEN.length, MENTION);
+          continue;
+        }
+        if (!final && OPEN.startsWith(tail)) return hold();
+      }
+
+      if (c === "[" || c === "!") {
+        const found = matchAt(LINK, buf, at);
+        const text = found && link(found);
+        if (found && text !== null) {
+          replace(found[0].length, text, text === found[0] ? "" : "removed");
+          continue;
+        }
+        if (!final && !found) {
+          const start = c === "!" && at === buf.length - 1 ? [] : matchAt(LINK_START, buf, at);
+          const target = start?.[2];
+          if (start && (c === "!" || target === undefined || target.length < TARGET_START || looksLikeTarget(target.slice(0, TARGET_START)))) return hold();
+        }
+      }
+
+      if (c in PAIRS) {
+        const found = matchAt(CITATION_AT[c]!, buf, at);
+        const text = found && cite(found[0], gap);
+        if (found && text !== null) {
+          replace(found[0].length, text, text === found[0] ? "" : "removed");
+          continue;
+        }
+        if (!final && !found) {
+          const body = plain(buf.slice(at + 1));
+          if (body !== null && ("sources".startsWith(body.trim().toLowerCase()) || PARTIAL[kindOf(c)].test(body))) return hold();
+        }
+      }
+
+      if (/[hfw]/i.test(c)) {
+        const found = matchAt(FULL_URL, buf, at);
+        if (found) {
+          const end = at + found[0].length;
+          if (!final && end === buf.length) return hold();
+          const [url, trailing] = splitTrailing(found[0]);
+          if (urls.has(url)) replace(found[0].length, found[0], "url");
+          else {
+            dropped.links++;
+            replace(found[0].length, REMOVED_LINK + trailing);
+          }
+          continue;
+        }
+        if (!final && buf.length - at < 8 && SCHEMES.some((s) => s.startsWith(rest().toLowerCase()))) return hold();
+      }
+
+      if ((c === "/" || c === "?" || c === "#") && !gap && HOST.test(word)) {
+        let found = matchAt(TAIL, buf, at)![0];
+        if (!final && at + found.length === buf.length) return hold();
+        // A second address glued to this one gets its own check, unless the texts have the two together.
+        if (!urls.has(word + found)) found = found.split(GLUED_URL, 1)[0]!;
+        const [tail, trailing] = splitTrailing(found);
+        const changed = /[?&#][^=]*=|%[0-9a-f]{2}/i.test(tail) || /^www\./i.test(word) || urls.knowsHost(word);
+        if (tail.length > 1 && changed && !urls.has(word + tail)) {
+          dropped.links++;
+          replace(found.length, trailing, "removed"); // the host alone carries nothing
+        } else replace(found.length, found, "url");
+        continue;
+      }
+
+      word = WORD_CHAR.test(c) ? (gap ? c : (word + c).slice(-300)) : "";
+      pass(c);
+      last = c;
+      at++;
+    }
+    if (final) pass("");
+    return hold();
+  }
+
+  return { scan, inner, dropped };
+}
+
+const CITATION_AT = Object.fromEntries(Object.entries(PAIRS).map(([open, close]) => [open, new RegExp(`\\${open}${NOT_BRACKET}\\${close}`, "y")]));
+
+/** The link check for finished output without numbered sources, such as a summary. No citation is valid there. */
+export function linkRemover(givenTexts: Iterable<string>): (text: string) => string {
+  return createScanner(new Set(), urlsIn(givenTexts)).inner;
+}
+
+/**
+ * @param allowedSources Numbers the answer may cite.
+ * @param givenTexts Source texts, their names and the question: the only places an address may come from.
+ */
+export function createAnswerFilter(allowedSources: Iterable<number>, givenTexts: Iterable<string> = []) {
   const allowed = new Set(allowedSources);
+  const scanner = createScanner(allowed, urlsIn(givenTexts));
   let buf = "";
   let inMetadata = false;
-  let droppedCitations = 0;
-  let last = ""; // last character already passed on
 
-  const checkCitations = (text: string) => {
-    const out = text.replace(BRACKETED, (whole: string, space: string, bracketed: string, at: number) => {
-      // `cfg[source 5]` is code. Models capitalise the word, or put a space before the bracket.
-      if (!space && /^\[\s*source/.test(bracketed) && /\w/.test(at ? text[at - 1]! : last)) return whole;
-      const ranges = parseCitation(bracketed);
-      if (!ranges) return whole;
-      const kept = new Set<number>();
-      let bad = 0;
-      for (const [first, end] of ranges) {
-        const valid = [...allowed].filter((n) => n >= first && n <= end);
-        valid.forEach((n) => kept.add(n));
-        if (valid.length !== end - first + 1) bad++;
-      }
-      droppedCitations += bad;
-      if (!bad && !/^[【［]/.test(bracketed)) return whole;
-      return kept.size ? space + [...kept].map((n) => `[Source ${n}]`).join(" ") : "";
-    });
-    last = text.slice(-1) || last;
-    return out;
+  const checkedMetadata = (json: string): AnswerMetadata => {
+    const metadata = parseAnswerMetadata(json);
+    const clean = (list: string[]) => list.map(scanner.inner).filter((s) => s.trim());
+    return {
+      ...metadata,
+      sources_used: metadata.sources_used.filter((n) => allowed.has(n)),
+      key_entities: clean(metadata.key_entities),
+      follow_up_questions: clean(metadata.follow_up_questions),
+    };
   };
 
   return {
     push(text: string): string {
       buf += text;
-      let out = "";
-      while (!inMetadata) {
-        const open = buf.indexOf(OPEN);
-        const cut = open >= 0 ? open : holdFrom(buf);
-        out += checkCitations(buf.slice(0, cut));
-        buf = buf.slice(cut);
-        if (open < 0) break;
-        const next = buf.slice(OPEN.length);
-        if (/^\s*(?:\{|```)/.test(next)) inMetadata = true;
-        else if (/^\s*`{0,2}$/.test(next)) break; // can't tell yet
-        else {
-          out += checkCitations(MENTION);
-          buf = next;
-        }
-      }
+      if (inMetadata) return "";
+      const { out, used, metadata } = scanner.scan(buf, false);
+      buf = buf.slice(used);
+      inMetadata = metadata;
       return out;
     },
     end(): string {
       const rest = buf;
       buf = "";
-      if (!inMetadata) return rest.startsWith(OPEN) ? "" : checkCitations(rest);
+      if (!inMetadata) return scanner.scan(rest, true).out;
       const { before, json, after } = splitMetadata(rest);
-      if (json === null) return checkCitations(before);
-      const metadata = parseAnswerMetadata(json);
-      metadata.sources_used = metadata.sources_used.filter((n) => allowed.has(n));
-      return `${checkCitations(before)}${OPEN}${JSON.stringify(metadata)}${CLOSE}${checkCitations(after)}`;
+      const text = scanner.scan(before, true).out;
+      return json === null ? text : `${text}${OPEN}${JSON.stringify(checkedMetadata(json))}${CLOSE}${scanner.scan(after, true).out}`;
     },
     get droppedCitations() {
-      return droppedCitations;
+      return scanner.dropped.citations;
+    },
+    get removedLinks() {
+      return scanner.dropped.links;
     },
   };
 }
 export type AnswerFilter = ReturnType<typeof createAnswerFilter>;
+
+/** The filter for an answer to `question` made from `sources`. A user may ask about a URL, so the question counts too. */
+export const answerFilterFor = (sources: AnswerSource[], question: string) =>
+  createAnswerFilter(sources.map((s) => s.n), [question, ...sources.flatMap((s) => [s.documentName, s.content])]);
+
+/** Counts for the request log; nothing when the answer was left alone. */
+export const filterCounts = (f: AnswerFilter) => ({
+  ...(f.droppedCitations > 0 && { droppedCitations: f.droppedCitations }),
+  ...(f.removedLinks > 0 && { removedLinks: f.removedLinks }),
+});
 
 /** Run a UTF-8 text stream through a filter. Errors and cancellation pass through to the other side. */
 export function filterTextStream(source: ReadableStream<Uint8Array>, filter: AnswerFilter): ReadableStream<Uint8Array> {
