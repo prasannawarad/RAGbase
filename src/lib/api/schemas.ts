@@ -27,12 +27,17 @@ export const LIMITS = {
 
 const uuid = z.string().uuid();
 
+/**
+ * An array whose length is checked before its elements. Plain `z.array(item).max(n)` still validates every
+ * element of an array that is already too long and reports each bad one: 6 MB of `[1,1,…]` became a 211 MB
+ * reply and could exhaust the server's memory (zod 3, GHSA-mrhx-c7xc-m3w5). Use this for every request array.
+ */
+const boundedArray = <T extends z.ZodTypeAny>(item: T, { min = 0, max }: { min?: number; max: number }) =>
+  z.array(z.unknown()).min(min).max(max).pipe(z.array(item));
+
 export const ingestSchema = z.object({
   documentName: z.string().trim().min(1).max(LIMITS.documentName),
-  chunks: z
-    .array(z.string().trim().min(1).max(LIMITS.chunkChars))
-    .min(1)
-    .max(LIMITS.chunksPerIngest),
+  chunks: boundedArray(z.string().trim().min(1).max(LIMITS.chunkChars), { min: 1, max: LIMITS.chunksPerIngest }),
   fileType: z.string().trim().min(1).max(LIMITS.fileType).optional(),
   pages: z.number().int().nonnegative().nullable().optional(),
 });
@@ -48,14 +53,13 @@ export const retrieveSchema = z.object({
 });
 export type RetrieveInput = z.infer<typeof retrieveSchema>;
 
-const history = z
-  .array(
-    z.object({
-      role: z.enum(["user", "assistant"]),
-      text: z.string().max(LIMITS.historyTurnChars),
-    })
-  )
-  .max(LIMITS.historyTurns);
+const history = boundedArray(
+  z.object({
+    role: z.enum(["user", "assistant"]),
+    text: z.string().max(LIMITS.historyTurnChars),
+  }),
+  { max: LIMITS.historyTurns }
+);
 
 /**
  * The client names what to answer from (chunk ids, in [Source N] order, or a document id); the server
@@ -66,7 +70,7 @@ export const chatSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("answer"),
     question: z.string().trim().min(1).max(LIMITS.query),
-    chunkIds: z.array(uuid).max(LIMITS.sourcesPerAnswer),
+    chunkIds: boundedArray(uuid, { max: LIMITS.sourcesPerAnswer }),
     history: history.optional(),
   }),
   z.object({ mode: z.literal("summary"), documentId: uuid }),
@@ -89,7 +93,7 @@ export const agentSchema = z.object({
 export type AgentInput = z.infer<typeof agentSchema>;
 
 export const embedSchema = z.object({
-  texts: z.array(z.string().max(LIMITS.embedTextChars)).min(1).max(LIMITS.embedTexts),
+  texts: boundedArray(z.string().max(LIMITS.embedTextChars), { min: 1, max: LIMITS.embedTexts }),
 });
 export type EmbedInput = z.infer<typeof embedSchema>;
 
