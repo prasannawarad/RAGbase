@@ -44,11 +44,14 @@ export default function RAGBase() {
     if (!navigated.current) setView(VIEWS.CHAT);
   }, []);
 
+  /** Take down an error that no longer applies, unless a newer message has replaced it. */
+  const resolveError = useCallback((shown: string, rest = "") => setError((now) => (now === shown ? rest : now)), []);
+
   const settings = useRetrievalSettings();
   const { useHybridSearch } = settings;
   // The inspector and the chart list every document; the other views work from pages and server totals.
   const docs = useDocuments({ needAll: view === VIEWS.CHUNKS || view === VIEWS.ANALYTICS, onError: setError, onLoaded: openChat });
-  const ingestion = useIngestion({ docs, settings, onError: setError, onComplete: openChat });
+  const ingestion = useIngestion({ docs, settings, onError: setError, onResolved: resolveError, onComplete: openChat });
   const chat = useChat({ settings, visible: view === VIEWS.CHAT, onError: setError });
   const inspector = useChunkInspector({ useHybridSearch, onError: setError });
   const summaries = useDocSummaries(setError);
@@ -173,7 +176,7 @@ export default function RAGBase() {
                 {error && (
                   <div className="break-words" style={S.errorBar}>
                     <span>⚠️</span>
-                    <span role="alert" style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{error}</span>
+                    <span role="alert" style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", maxHeight: "40dvh", overflowY: "auto" }}>{error}</span>
                     <button onClick={() => setError("")} style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer" }}>✕</button>
                   </div>
                 )}

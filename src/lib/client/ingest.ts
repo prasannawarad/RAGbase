@@ -51,20 +51,86 @@ export async function driveIngestion(
   }
 }
 
+/** What a poll needs from a listed document. */
+type ListedProgress = { id: string; status: string; chunksDone: number; chunks: number };
+const POLL_MS = 2000;
+
+/**
+ * One /process call can embed for 20 seconds before it answers. Meanwhile this reads the count the server
+ * keeps on each document. One timer and one request serve every tracked document.
+ */
+export function createProgressPoller(listUnfinished: () => Promise<ListedProgress[]>) {
+  const tracked = new Map<string, { report: (p: IngestProgress) => void; last: number }>();
+  let running = false;
+
+  const run = async () => {
+    running = true;
+    for (;;) {
+      await sleep(POLL_MS);
+      if (!tracked.size) break;
+      const rows = await listUnfinished().catch(() => []); // the /process call reports real errors
+      for (const { id, status, chunksDone, chunks } of rows) {
+        const entry = tracked.get(id);
+        if (!entry || chunksDone <= entry.last) continue;
+        entry.last = chunksDone;
+        entry.report({ status: status as IngestProgress["status"], chunksDone, chunkCount: chunks });
+      }
+    }
+    running = false;
+  };
+
+  return {
+    /** Returns the function that stops tracking. */
+    track(id: string, report: (p: IngestProgress) => void): () => void {
+      tracked.set(id, { report, last: 0 });
+      if (!running) void run();
+      return () => void tracked.delete(id);
+    },
+  };
+}
+
 type IngestedDocument = { id: string; status: string };
 
-/** POST /api/ingest: stores the chunk text and returns the (queued, or already existing) document. */
-export async function queueDocument(payload: {
-  documentName: string;
-  chunks: string[];
-  fileType?: string;
-  pages?: number;
-}): Promise<{ document: IngestedDocument; duplicate: boolean }> {
-  const res = await fetch("/api/ingest", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+/** The per-minute upload limit clears within a minute; the daily one can take hours. */
+const LONGEST_WAIT_S = 60;
+const MAX_WAITS = 5;
+
+export class RateLimitedError extends Error {
+  constructor(seconds: number) {
+    const minutes = Math.ceil(seconds / 60);
+    const time = minutes < 90 ? `${minutes} minute${minutes === 1 ? "" : "s"}` : `${Math.ceil(minutes / 60)} hours`;
+    super(`Upload limit reached. Try again in about ${time}.`);
+  }
+}
+
+/** The user pressed Stop (an aborted signal), as opposed to something going wrong. */
+export const isStopped = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
+
+/**
+ * POST /api/ingest: stores the chunk text and returns the (queued, or already existing) document. At the
+ * per-minute limit it waits and tries again, calling `onWait` every second; `signal` ends the wait.
+ */
+export async function queueDocument(
+  payload: { documentName: string; chunks: string[]; fileType?: string; pages?: number },
+  { onWait, signal }: { onWait?: (secondsLeft: number) => void; signal?: AbortSignal } = {}
+): Promise<{ document: IngestedDocument; duplicate: boolean }> {
+  let res: Response;
+  for (let waits = 0; ; waits++) {
+    res = await fetch("/api/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.status !== 429) break;
+    const seconds = Number(res.headers.get("Retry-After")) || 5;
+    if (seconds > LONGEST_WAIT_S || waits === MAX_WAITS) throw new RateLimitedError(seconds);
+    // Measured against the clock: browsers slow timers down in background tabs.
+    const until = Date.now() + seconds * 1000;
+    for (let left; (left = until - Date.now()) > 0; ) {
+      onWait?.(Math.ceil(left / 1000));
+      await sleep(Math.min(left, 1000), signal);
+    }
+  }
   const { parsed, parseError } = await readJsonOnce<{
     error?: string;
     details?: string;
