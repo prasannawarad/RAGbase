@@ -241,7 +241,7 @@ describe("answer filter", () => {
     );
   });
 
-  /** Four times the text may take about four times as long. Quadratic work would take sixteen times. */
+  /** Sixteen times the text takes about 16 times as long. Quadratic work would take about 256 times. */
   it.each([
     ["spaces", "", " "],
     ["spaces in a bracket", "[Source ", " "],
@@ -262,7 +262,7 @@ describe("answer filter", () => {
       return ms;
     };
     best(8_000); // warm-up
-    expect(best(64_000) / best(16_000)).toBeLessThan(9);
+    expect(best(256_000) / best(16_000)).toBeLessThan(80);
   }, 60_000);
 
   it("N6: text after a long run of spaces is still checked, and the spaces stay", () => {
