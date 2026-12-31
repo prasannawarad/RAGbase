@@ -64,9 +64,8 @@ export default function PipelineView({
             <div style={S.cfgVal}>{similarityThreshold.toFixed(2)}</div>
           </div>
           <div style={{ padding: "8px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, color: "var(--text)", lineHeight: 1.5 }}>
-            Chat leaves out chunks that score lower, in hybrid mode too. The score is 1 / (1 + vector distance): 1.00 is the
-            same meaning, unrelated text is around 0.41, and 0.33 is the lowest possible, so a setting of 0.30 or less
-            leaves nothing out.
+            Chat leaves out chunks that score lower, in hybrid mode too. The score is 1 / (1 + vector distance): 1.00 is
+            identical and 0.33 is the lowest possible, so a setting of 0.30 or less leaves nothing out.
           </div>
         </div>
 
