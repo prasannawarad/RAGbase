@@ -122,7 +122,7 @@ export default function SourcesDrawer({
                         const t = scoreTone(v);
                         return (
                           <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span className={`chip ${t.chip}`} title="Semantic similarity to your question">
+                            <span className={`chip ${t.chip}`} title="Match score: 1 / (1 + vector distance to your question)">
                               {t.label} · {(v * 100) | 0}%
                             </span>
                             {useHybridSearch && (

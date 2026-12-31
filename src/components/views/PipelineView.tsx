@@ -58,13 +58,15 @@ export default function PipelineView({
             <div style={S.cfgVal}>{topK}</div>
           </div>
           <div style={{ marginBottom: 14 }}>
-            <label style={S.cfgLabel}>Vector Similarity Threshold</label>
+            <label style={S.cfgLabel}>Minimum Match Score</label>
             <input type="range" min="0" max="0.8" step="0.05" value={similarityThreshold}
               onChange={(e) => setSimilarityThreshold(Number(e.target.value))} style={{ width: "100%", accentColor: "var(--accent)" }} />
             <div style={S.cfgVal}>{similarityThreshold.toFixed(2)}</div>
           </div>
           <div style={{ padding: "8px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, color: "var(--text)", lineHeight: 1.5 }}>
-            Applied to vector score. Chunks below threshold excluded even in hybrid mode.
+            Chat leaves out chunks that score lower, in hybrid mode too. The score is 1 / (1 + vector distance): 1.00 is the
+            same meaning, unrelated text is around 0.41, and 0.33 is the lowest possible, so a setting of 0.30 or less
+            leaves nothing out.
           </div>
         </div>
 

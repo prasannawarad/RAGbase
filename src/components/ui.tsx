@@ -8,7 +8,7 @@ export function scoreTone(v: number): { chip: string; label: string; color: stri
   return { chip: "chip-danger", label: "Weak", color: "var(--danger)" };
 }
 
-/** The score the UI shows for a result: vector similarity in hybrid mode (the fused RRF score isn't a percentage). */
+/** The score the UI shows for a result: 1 / (1 + vector distance), also in hybrid mode (the fused RRF score isn't a percentage). */
 export const chunkScore = (c: { vectorScore?: number; score?: number }, useHybrid: boolean) =>
   (useHybrid ? c.vectorScore : c.score) ?? 0;
 

@@ -61,7 +61,7 @@ export default function ChunksView({
             {degraded && <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>}
             <p style={{ fontSize: 12, color: "var(--text)", marginBottom: 10 }}>
               {results.length} chunks found
-              {useHybridSearch && " · scores: vector similarity, and kw = full-text rank"}
+              {useHybridSearch && " · scores: match score from vector distance, and kw = full-text rank"}
             </p>
             {results.map((c, i) => (
               <div key={c.id} style={{
