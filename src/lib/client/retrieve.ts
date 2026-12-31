@@ -6,6 +6,8 @@ type FetchRetrieveResult = {
   error: string | null;
   /** The query was embedded with the mock fallback, so the ranking is close to random. */
   degraded: boolean;
+  /** Rewrite or rerank was asked for but skipped: the user's daily LLM budget is spent. The results are plain ones. */
+  llmBudgetSpent: boolean;
 };
 
 export async function fetchRetrieve(params: {
@@ -33,21 +35,27 @@ export async function fetchRetrieve(params: {
       error?: string;
       results?: RetrievalResult[];
       degraded?: boolean;
+      llmBudgetSpent?: boolean;
     }>(res);
     if (parseError || data === null) {
       const msg = res.ok ? "Invalid response from retrieve API" : `Retrieve failed (${res.status})`;
       console.error("[API /api/retrieve] invalid JSON", res.status, res.ok);
-      return { results: [], error: msg, degraded: false };
+      return { results: [], error: msg, degraded: false, llmBudgetSpent: false };
     }
     if (!res.ok) {
       const msg = data.error || `Retrieve failed (${res.status})`;
       console.error("[API /api/retrieve]", res.status, msg);
-      return { results: [], error: msg, degraded: false };
+      return { results: [], error: msg, degraded: false, llmBudgetSpent: false };
     }
-    return { results: data.results ?? [], error: null, degraded: data.degraded === true };
+    return {
+      results: data.results ?? [],
+      error: null,
+      degraded: data.degraded === true,
+      llmBudgetSpent: data.llmBudgetSpent === true,
+    };
   } catch (e) {
     const msg = errorToMessage(e);
     console.error("[API /api/retrieve] network:", e);
-    return { results: [], error: msg, degraded: false };
+    return { results: [], error: msg, degraded: false, llmBudgetSpent: false };
   }
 }

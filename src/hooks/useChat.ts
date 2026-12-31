@@ -23,6 +23,7 @@ export function useChat({
   const [loading, setLoading] = useState(false);
   const [sources, setSources] = useState<RetrievalResult[]>([]);
   const [degraded, setDegraded] = useState(false); // the latest retrieval used mock embeddings
+  const [llmBudgetSpent, setLlmBudgetSpent] = useState(false); // the latest retrieval skipped rewrite and rerank
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [queryLog, setQueryLog] = useState<QueryLogEntry[]>([]);
   // Refs live here, not in ChatView: these effects must not re-run just because the view was re-opened.
@@ -88,6 +89,7 @@ export function useChat({
         // then streams the answer. Retrieval settings other than topK / hybrid don't apply.
         const steps: string[] = (agentSteps = []);
         setDegraded(false);
+        setLlmBudgetSpent(false);
         startStream([]);
         const r = await consumeAgentResponse(
           {
@@ -123,6 +125,7 @@ export function useChat({
           throw new Error(retrieved.error);
         }
         setDegraded(retrieved.degraded);
+        setLlmBudgetSpent(retrieved.llmBudgetSpent);
         results = retrieved.results.filter(
           (r) => ((useHybridSearch ? r.vectorScore : r.score) ?? 0) >= similarityThreshold
         );
@@ -209,6 +212,7 @@ export function useChat({
     setLoading(false);
     setMessages([]);
     setDegraded(false);
+    setLlmBudgetSpent(false);
     inFlight.current?.abort();
   };
 
@@ -220,7 +224,7 @@ export function useChat({
 
   return {
     messages, clearMessages, input, setInput, loading, submit, suggest,
-    sources, degraded, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
+    sources, degraded, llmBudgetSpent, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
   };
 }
 

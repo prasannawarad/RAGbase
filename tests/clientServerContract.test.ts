@@ -80,9 +80,9 @@ it.each([
 
 it("search is degraded exactly when the route used mock embeddings", async () => {
   const search = () => fetchRetrieve({ query: "q", topK: 3, useHybrid: true });
-  expect(await search()).toEqual({ results: [], error: null, degraded: false });
+  expect(await search()).toEqual({ results: [], error: null, degraded: false, llmBudgetSpent: false });
   m.embed.mockRejectedValue(new Error("quota"));
-  expect(await search()).toEqual({ results: [], error: null, degraded: true });
+  expect(await search()).toEqual({ results: [], error: null, degraded: true, llmBudgetSpent: false });
 });
 
 it("a summary no model could write is an error, a written one is a summary", async () => {

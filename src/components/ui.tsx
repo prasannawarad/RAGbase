@@ -39,6 +39,7 @@ export function WarnNotice({ children }: { children: string }) {
 }
 
 export const DEGRADED_SEARCH = "Search results are unreliable: embeddings are temporarily unavailable.";
+export const LLM_BUDGET_SPENT = "Daily AI limit reached: showing plain search results, without rewrite or rerank.";
 
 export function ViewTitle({ children }: { children: string }) {
   return (
