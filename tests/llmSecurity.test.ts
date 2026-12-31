@@ -241,6 +241,36 @@ describe("answer filter", () => {
     );
   });
 
+  /** Four times the text may take about four times as long. Quadratic work would take sixteen times. */
+  it.each([
+    ["spaces", "", " "],
+    ["spaces in a bracket", "[Source ", " "],
+    ["spaces in a CJK bracket", "【1", "\t"],
+    ["spaces after a tag", "<metadata>", " "],
+    ["spaces in a link target", "[a](", " "],
+  ])("N6: long runs take linear time: %s", (_name, start, unit) => {
+    const best = (length: number) => {
+      let ms = Infinity;
+      for (let i = 0; i < 4; i++) {
+        const f = createAnswerFilter([1]);
+        const began = performance.now();
+        f.push(start);
+        for (let n = 0; n < length; n += 40) f.push(unit.repeat(40));
+        f.end();
+        ms = Math.min(ms, performance.now() - began);
+      }
+      return ms;
+    };
+    best(8_000); // warm-up
+    expect(best(64_000) / best(16_000)).toBeLessThan(9);
+  }, 60_000);
+
+  it("N6: text after a long run of spaces is still checked, and the spaces stay", () => {
+    const pad = " ".repeat(500);
+    expect(run(`a${pad}[Source 9]b`).out).toBe(`a${pad.slice(8)} b`);
+    expect(run(`a${pad}b\n${pad}c`).out).toBe(`a${pad}b\n${pad}c`);
+  });
+
   it("does not hold ordinary text back", () => {
     const f = createAnswerFilter([1]);
     expect(f.push("Hello world")).toBe("Hello world");

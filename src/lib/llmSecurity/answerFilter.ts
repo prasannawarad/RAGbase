@@ -28,11 +28,16 @@ const PARTS = "(?:[\\s\\d,;:&#./\u2010-\u2015-]|and|or|sources?|chunks?|nos?|num
 const WHOLE = { named: new RegExp(`^\\s*sources?${PARTS}$`, "i"), bare: new RegExp(`^${PARTS}$`, "i") };
 const PARTIAL = { named: new RegExp(`^\\s*sources?${PARTS}[a-z]{0,6}$`, "i"), bare: new RegExp(`^${PARTS}[a-z]{0,6}$`, "i") };
 const MAX_LENGTH = 1000;
+/** Before spaces are collapsed. Without a limit, an open bracket and endless spaces are read again for every token. */
+const MAX_RAW_LENGTH = 4000;
+/** Spaces held back, because they go when the citation after them goes. */
+const MAX_GAP = 8;
 
 /** 【】 is what models write for citations, so a bare number counts there; `[1]` and `(1)` may be footnotes. */
 const kindOf = (bracket: string) => (bracket === "【" ? "bare" : "named");
 /** Same width for every spelling, without the line reference in `1†L3-L5`. Null: too long to be a citation. */
 function plain(body: string): string | null {
+  if (body.length > MAX_RAW_LENGTH) return null;
   const text = body.normalize("NFKC").replace(/\s+/g, " ");
   return text.length > MAX_LENGTH ? null : text.replace(/†[^,;†]*/g, "");
 }
@@ -187,7 +192,6 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       if (after === "removed" && !gap && /\S/.test(last)) seam ||= after;
       if (text) pass(text);
       else {
-        out += gap.slice(0, -8);
         gap = "";
       }
       if (after && seam !== "url") seam = after;
@@ -204,6 +208,11 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       if (c === " " || c === "\t" || c === "\u00a0" || c === "\u202f") {
         gap += c;
         at++;
+        if (gap.length > MAX_GAP) {
+          out += gap[0];
+          gap = gap.slice(1);
+          last = c; // no longer at the start of a line, however the text is cut
+        }
         continue;
       }
 
@@ -211,11 +220,11 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
         const tail = buf.slice(at, at + OPEN.length);
         if (tail === OPEN) {
           const next = buf.slice(at + OPEN.length);
-          if (/^\s*(?:\{|```)/.test(next)) {
+          if (/^\s{0,1000}(?:\{|```)/.test(next)) {
             pass("");
             return { out, used: at, metadata: true };
           }
-          if (/^\s*`{0,2}$/.test(next)) {
+          if (/^\s{0,1000}`{0,2}$/.test(next)) {
             if (!final) return hold(); // can't tell yet
             pass("");
             return { out, used: buf.length, metadata: false };
