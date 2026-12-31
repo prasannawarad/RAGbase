@@ -110,7 +110,7 @@ export default function ChatView({
                       <div key={i} style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--primary)", animation: `pulse 1s ease ${i * 0.15}s infinite` }} />
                     ))}
                     <span style={{ fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", marginLeft: 6 }}>
-                      Embedding → {useHybridSearch ? "BM25+Vector" : "Vector"} search → Streaming…
+                      Embedding → {useHybridSearch ? "Full-text + vector" : "Vector"} search → Streaming…
                     </span>
                   </div>
                 </div>

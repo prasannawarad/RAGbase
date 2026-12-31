@@ -222,7 +222,7 @@ export default function RAGBase() {
                   text-center text-xs text-[var(--muted)]
                 `}
               >
-                Built by Prasanna Warad · RAGBase · Backend /api/embed + /api/chat + /api/retrieve · Hybrid BM25+Vector · Supabase pgvector
+                Built by Prasanna Warad · RAGBase · Backend /api/ingest + /api/retrieve + /api/chat · Hybrid full-text + vector · Supabase pgvector
               </footer>
             </div>
           </div>

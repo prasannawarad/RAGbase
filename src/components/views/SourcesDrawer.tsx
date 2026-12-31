@@ -62,7 +62,7 @@ export default function SourcesDrawer({
                 Retrieved chunks
               </div>
               <div className="mt-1 text-xs text-[var(--muted)]">
-                {useHybridSearch ? "Hybrid fusion (BM25 + vector → RRF)" : "Vector similarity"}
+                {useHybridSearch ? "Hybrid fusion (full-text + vector → RRF)" : "Vector similarity"}
               </div>
             </div>
             <button

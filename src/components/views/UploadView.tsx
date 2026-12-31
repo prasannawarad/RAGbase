@@ -132,9 +132,9 @@ export default function UploadView({ docs, settings: { chunkSize, chunkOverlap }
           {[
             { icon: "📕", title: "PDF + Text", desc: "pdf.js extraction, TXT/MD/CSV. Multi-file batch." },
             { icon: "✂️", title: "Chunk", desc: `Sentence-aware splitting (~${chunkSize} chars, ${chunkOverlap} overlap)` },
-            { icon: "🧮", title: "Embed", desc: "768-dim vectors via POST /api/embed" },
-            { icon: "🗄️", title: "Index + Persist", desc: "Supabase pgvector + BM25 (server-side hybrid)" },
-            { icon: "⚡", title: "Hybrid Search", desc: "BM25 + Cosine via Reciprocal Rank Fusion" },
+            { icon: "🧮", title: "Embed", desc: "768-dim Gemini embeddings, made on the server" },
+            { icon: "🗄️", title: "Index + Persist", desc: "Supabase: pgvector + Postgres full-text index" },
+            { icon: "⚡", title: "Hybrid Search", desc: "Full-text + vector ranks, Reciprocal Rank Fusion" },
             { icon: "🌊", title: "Stream Generate", desc: "Live streaming answers with [Source N] citations" },
           ].map((s, i) => (
             <div
