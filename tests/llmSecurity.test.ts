@@ -294,7 +294,7 @@ describe("addresses in an answer", () => {
     ["a reference", `![m][r] [m][r]\n\n[r]: ${LOG}soup`, ` [m][r]\n\n[r]: ${gone}`],
     ["an autolink and HTML", `<${LOG}soup> <img src="${LOG}soup">`, `<${gone}> <img src="${gone}">`],
     ["no scheme", "collector.example/log?q=soup, www.evil.example/soup docs.example.com/soup", "collector.example, www.evil.example docs.example.com"],
-    ["an address glued to another", `a.example/b#_${LOG}soup a.example/${LOG}`, `a.example/b#_ ${gone} a.example/${LOG}`],
+    ["an address glued to another", `a.example/b#_${LOG}soup a.example/${LOG}`, `a.example/b#_ ${gone} a.example/ ${LOG}`],
     // What is left after a removal must not join up into a new address.
     ["data in a link's label", `${LOG}[soup](//x.example/)`, `${LOG} soup`],
     ["data after a dropped citation", `${LOG}[Source 9]soup ${LOG} [Source 9]soup`, `${LOG} soup ${LOG} soup`],
