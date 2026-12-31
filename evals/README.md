@@ -138,9 +138,9 @@ also logged as a trace with scores attached.
 
 - **Groq** `llama-3.3-70b`: 100k tokens/day. One ~28-run eval (chat + judge)
   burns most of it. The judge falls back to Gemini automatically.
-- **Gemini** `gemini-2.5-flash-lite`: ~20 requests/min. The harness paces 15s
-  between items and honors "retry in Ns" hints, but a 6-config × 14-item run
-  will still crawl. Prefer 2–3 configs per run and compare across result files.
+- **Gemini** `gemini-2.5-flash-lite`: **20 requests a day**, so the fallback covers only a
+  handful of items. The harness paces items (`--pace`) and honors "retry in Ns" hints.
+  Prefer 2–3 configs per run and compare across result files.
 - **Gemini embeddings**: 100 requests/min (handled by retry in `embedOne`).
 
 `--retrieval-only` spends no LLM tokens (unless a config uses `+rerank`/`+rewrite`),

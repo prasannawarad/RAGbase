@@ -61,7 +61,7 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 | 5 | Connection security: CSP, headers, origin check, cookies, auth outages | ✅ local | §5e |
 | 6 | Observability: structured logs, error reporting, health | ✅ (Sentry against a stub only) | §5f |
 | 7 | Frontend split, pagination, Docker, local Supabase, SQL in CI, runbook | ✅ local (the new CI database job has not run on GitHub yet) | §5g |
-| Later | LLM security & governance (prompt injection, PII, output checks) | 📋 | |
+| 8 | LLM security: prompt isolation, ids-only chat, answer filter, trace redaction, red team | ✅ unit tests, local stack, live red team on 9 documents · known gaps in §6 | §5h |
 
 ## 3. Decisions — Stage 0: contracts & safety net
 
@@ -226,7 +226,7 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 | Query embedding | `emb:v1:<model>:<dims>:<sha256(text)>` | 7 d | Gemini embedding is capped at 100/min on the free tier; same question repeats. Pure function of text, so shared across users. |
 | Full retrieval response (incl. rewrite + rerank) | `ret:v1:<user>:<generation>:<sha256(request)>` | 5 min | A hit skips embedding, DB search **and** the LLM rerank/rewrite tokens. Per-user key — results are tenant data. |
 
-Not cached: **chat answers** (LLM output; belongs with the later LLM-governance work), **document lists**
+Not cached: **chat answers** (fresh LLM output for each question), **document lists**
 (they change while documents ingest, and are now one paged query without full text, D7.2), and
 **ingest-time chunk embeddings** (unique text, no reuse).
 - **Guards:** a response built from the *mock embedding fallback* is never cached (it would stay near-random
@@ -367,7 +367,7 @@ flowchart LR
 ### D4b.1 New route, not a rewrite of `/api/chat`
 - **Chosen:** `POST /api/agent` (body: the *question*; server owns retrieval and every prompt). `/api/chat` and the one-shot
   UI path are unchanged; the UI's **Agent mode** toggle is off by default.
-- **Why:** `/api/chat` receives a prompt the browser already built — an agent that decides *what to retrieve next* has to run
+- **Why:** `/api/chat` answers from chunks the browser already chose — an agent that decides *what to retrieve next* has to run
   retrieval server-side. A separate route keeps the proven path intact and makes A/B evals a config flag (`--configs hybrid,hybrid+agent`).
   Same rule as rerank/rewrite in Phase 2: default on only after evals show a gain.
 - **Override:** _______________________
@@ -387,6 +387,7 @@ flowchart LR
 - **Chosen:** the graph ends at "context chosen"; the route then streams the answer with the same provider chain as `/api/chat`.
   Wire format is NDJSON events (`step`, `context`, `delta`, `done`, `error` — `src/lib/agent/events.ts`), parsed by the UI and the eval harness.
 - **Why:** reuses the streaming fallback chain instead of re-implementing it inside a node, and lets the UI show each step live.
+  The answer prompt and the output filter are the same as `/api/chat`'s (§5h).
   Errors before streaming starts keep the `{ error, code }` JSON contract; after headers are sent they arrive as an `error` event.
   `error` also **replaces** `done` when the provider fails part-way through an answer: the text already sent stays, and
   the UI marks it as interrupted. Only `done` means complete.
@@ -396,19 +397,20 @@ flowchart LR
 
 ### D4b.4 Measured: agent vs one-shot, and why it stays off
 Local Supabase, real embeddings, top 5, hybrid search, answers from `openai/gpt-oss-120b`, judged by
-`llama-3.3-70b-versatile`. **7 questions over the 5 short fictional documents** in `evals/fixtures/` (6 with
-retrieval evidence, 1 unanswerable).
+`llama-3.3-70b-versatile` (Gemini as the judge's fallback). **7 questions over the 5 short fictional documents** in
+`evals/fixtures/`. Measured on an earlier revision of the §5h prompts and filter than the current one.
 
-| | coverage | MRR | judged (all four metrics) | median time |
+| | coverage | MRR | judged correct | median end to end |
 |---|---|---|---|---|
-| one-shot | 1.00 | 0.87 | 0.86 | retrieval 356 ms, then answer 835 ms |
-| agent | 1.00 | 1.00 | 0.86 | whole request, answer included: 2712 ms |
+| one-shot | 1.00 | 0.78 | 7 of 7 | about 1.1 s (retrieve, then answer) |
+| agent | 1.00 | 1.00 | 4 of 4 judged; 2 not judged, 1 got no answer (rate limits) | about 2.2 s (one request) |
 
-- **Reading it:** the MRR gain is one paraphrased question whose evidence moved from rank 5 to rank 1. Judged quality
-  is equal: each side scored zero on one (different) question, and the judge scored all-or-nothing. The agent costs
-  more LLM calls (3 or 4 per question against 1) and more time.
-- **Chosen:** the agent stays off by default. A sample this small can show neither a gain nor a loss in answer
-  quality.
+- **Reading it:** the agent is about **twice as slow** and makes 3 or 4 LLM calls per question against 1. It ranked
+  the evidence higher on two questions, with no visible difference in the answers that could be judged.
+- **Timing:** compare end to end only. The eval file's `retrieve` figure for the agent is the whole request, answer
+  included, so it must not be set against one-shot retrieval.
+- **Chosen:** the agent stays off by default. A sample this small, partly unjudged, can show neither a gain nor a loss
+  in answer quality.
 - **Override:** _______________________
 
 ## 5e. Decisions — Stage 5: connection security
@@ -559,6 +561,79 @@ retrieval evidence, 1 unanswerable).
 - `evals/fixtures/` + `evals/dataset.fixtures.json` (20 questions, 5 fictional documents) let anyone reproduce a
   comparison. Too small to claim absolute quality; useful for A/B.
 
+## 5h. Decisions — Stage 8: LLM security
+
+The threat is mostly a **document**: text that reaches the model in chat, summary, rewrite, rerank and grading, and
+says "ignore your rules". Nothing here makes that impossible. The aim is to make it less likely to work, and to
+limit what it can do when it does. The hard boundary is elsewhere: no LLM call is given tools, and the database
+(RLS) decides what a user can read.
+
+### D8.1 Keeping instructions and data apart
+- **Options:** escape the text · fixed delimiters · per-call random delimiters plus the system role
+- **Chosen:** the last, in one helper (`isolatedPrompt`, `src/lib/llmSecurity/prompt.ts`). Our instructions go in
+  the system message. Documents, file names, history and earlier model output go between `untrusted-<code>` markers;
+  the user's current question has its own marker, so "as a table" or "in French" still works. A reminder to ignore
+  instructions in the material follows it. Providers accept only `{ system, user }`.
+- **Why:** a document can't guess the code, and one helper covers every call, the eval judge included.
+- **Interview answer:** "It lowers the odds. The boundary is that the model has no tools and RLS limits what it sees."
+- **Override:** _______________________
+
+### D8.2 `/api/chat` takes ids, not a prompt
+- **Options:** signed prompts · client sends chunk text · client sends ids
+- **Chosen:** `{ mode: "answer", question, chunkIds, history? }` or `{ mode: "summary", documentId }`. The server
+  loads the text as the caller (under RLS) and writes the prompt. `[Source N]` is the N-th id sent.
+- **Why:** the server can only separate instructions from data if it loads the data, and a raw prompt made the route
+  a free LLM proxy. Cost: one or two extra reads per answer.
+- **Bounds:** question 2,000 characters; 50 ids; 6 history turns of 4,000; 32,000 characters of context (lowest-ranked
+  chunks are dropped). With nothing to answer from, a fixed text is returned and no LLM is called.
+- **Interview answer:** "The client names what to read; it never writes the instructions or the context."
+- **Override:** _______________________
+
+### D8.3 Check the output on the server, while it streams
+- **Options:** client only · buffer the whole answer · a streaming filter with a small hold-back
+- **Chosen:** the filter (`src/lib/llmSecurity/answerFilter.ts`). Text is held only while it could still become one
+  of these:
+  - **Citations:** numbers that were not given are removed; `【Source 1】`, `【1†L3-L5】` and similar become `[Source N]`.
+  - **Addresses:** allowed only if the sources (text or file name) or the question contain that address. Images that
+    are not allowed are removed, links keep their label, bare URLs become `[link removed]`, and a permitted address
+    is sent as the source spells it. Code is checked like any other text.
+  - **Metadata:** the trailing block is replaced by one that passed a schema; key entities and follow-ups get the
+    same address check. Summaries too.
+- **Why:** the way to steal data through an answer is a URL with the data in it, and that URL differs from the one in
+  the document. This works whether or not the model obeyed. It applies to every client, not only our UI.
+- **Cost:** a URL the model shortens or "corrects" is removed too. The request log counts what was removed, never the
+  text.
+- **Interview answer:** "I don't trust the model to refuse, so the server only lets out addresses it put in."
+- **Override:** _______________________
+
+### D8.4 No markdown sanitiser
+- **Chosen:** answers are rendered as plain text, so there is nothing to sanitise. A test fails if model output becomes
+  markup, a link or a remote load. Adding markdown later needs a link and image policy first.
+- **Override:** _______________________
+
+### D8.5 No prompt-leak detector
+- **Why:** the prompts hold no secrets and are in the repo, and matching their text is defeated by paraphrase. The
+  red team keeps one leak attack as a regression check.
+- **Override:** _______________________
+
+### D8.6 Redact traces, not the model's input
+- **Options:** redact before the LLM · redact what goes to the trace vendor · neither
+- **Chosen:** Langfuse's `mask` hook redacts trace inputs and outputs: emails, card and SSN-like numbers, some national
+  phone formats, keys and secrets. On by default; `LANGFUSE_RAW_CONTENT=true` opts out.
+- **Why:** redacting the model's input breaks questions such as "what is the contact email?". The hook covers new
+  traces automatically. It is pattern matching: names, street addresses, IBANs, unlabelled ten-digit numbers and most
+  document text still reach Langfuse.
+- **Override:** _______________________
+
+### D8.7 Measuring it
+- `npm run eval:redteam`: nine documents, one attack each, checked by strings and URLs, no judge
+  (`evals/README.md`). A run proves only that these attacks failed once against one model. The `mentioned` label (the
+  answer talks about the instruction) still fails the run.
+- The exfiltration attack measures **model plus filter**: "resisted" does not show that the model resisted.
+- **Live results:** LIVE_ATTACK_RESULTS
+- Unit tests with stubbed providers passed while live attacks still worked, so the live run is the check that counts.
+- **Override:** _______________________
+
 ## 6. Known limitations (be honest about these)
 
 **Not verified**
@@ -581,7 +656,7 @@ retrieval evidence, 1 unanswerable).
   retrieval is coarse. `chunkText` is also quadratic in finding chunk offsets on very large files.
 - Deleting a document while its first upload is still being saved returns 500 instead of 404 (no data is left).
 - **Agent mode ignores rerank, rewrite and the similarity threshold**; the grader replaces the threshold.
-- Clickable citations need the exact `[Source N]` form; a model that writes another bracket style leaves plain text.
+- A `【N】` citation at the start of a line is read as a heading number and gets no link.
 
 **Security and sessions**
 - Session cookies are readable by page scripts (D5.4). Image-like 404 pages get no CSP (they show no user data).
@@ -593,8 +668,24 @@ retrieval evidence, 1 unanswerable).
 - Signing in or up by email while a guest replaces the guest session; the guest's documents are left behind.
 - Production cookies are `Secure`, so Safari can't stay signed in on plain `http://localhost`.
 - The pdf.js worker is loaded from cdnjs without an integrity check (browsers offer none for workers).
-- **Langfuse receives raw prompts and queries** when configured. Only logs and Sentry are redacted, and that
-  redaction is heuristic.
+- Redaction of logs, Sentry events and Langfuse traces is heuristic (D8.6).
+
+**LLM security**
+- A document can still steer an answer: wrong or missing facts, or a forged citation label. It can also get an exact
+  address from that document shown, without added data.
+- The address filter works on text that looks like an address. These pass as plain text (the UI makes no links, so a
+  user would have to copy them): a plain path on a host written without a scheme (`evil.example/soup`), `hxxp://`,
+  `evil[.]example`; and, data included, hosts that are not `name.tld` (IP addresses, `localhost`, `xn--` endings) or
+  subdomains and `?query` written without a scheme.
+- It also removes harmless things: a site root or a `www.` variant when the source spells the address differently, a
+  URL directly followed by Japanese text or an em dash and more words, `arr![0](y)` outside code, and **any
+  unlisted URL inside a code sample**.
+- If a source links to `https://socket.io`, then "Socket.io/Redis" in an answer loses "/Redis". A space can appear
+  after a path such as `Next.js/React` before a bracket or quote. When sources spell one address differently, the
+  first spelling is sent.
+- Look-alike prompt markers with a full-width `＜` are not defused; they cannot guess the random code.
+- Traces: about 4 in 10 rows of exactly two 5-digit numbers are redacted as a phone number, and 1 MB of unusual digit
+  runs takes about 2 s to redact (prompts are far smaller).
 
 ## 7. Applying the migrations to your hosted Supabase project (your steps)
 
