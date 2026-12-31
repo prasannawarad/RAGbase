@@ -18,6 +18,7 @@ import { useChunkInspector } from "@/hooks/useChunkInspector";
 import { useDocSummaries } from "@/hooks/useDocSummaries";
 import { useDocuments } from "@/hooks/useDocuments";
 import { UPLOAD_BUSY, useIngestion } from "@/hooks/useIngestion";
+import { useModalKeys } from "@/hooks/useModalKeys";
 import { useRetrievalSettings } from "@/hooks/useRetrievalSettings";
 import { VIEWS, type View } from "@/lib/client/views";
 import type { RetrievalResult } from "@/lib/retrievalResult";
@@ -31,6 +32,8 @@ export default function RAGBase() {
   const [view, setView] = useState<View>(VIEWS.UPLOAD);
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
@@ -60,10 +63,19 @@ export default function RAGBase() {
     if (!sidebarOpen) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const menuButton = menuButtonRef.current;
+    sidebarRef.current?.querySelector<HTMLElement>("nav button")?.focus();
+    // From tablet width up the sidebar is always there and no longer a menu.
+    const wide = window.matchMedia("(min-width: 768px)");
+    const close = () => setSidebarOpen(false);
+    wide.addEventListener("change", close);
     return () => {
       document.body.style.overflow = prev;
+      wide.removeEventListener("change", close);
+      menuButton?.focus();
     };
   }, [sidebarOpen]);
+  useModalKeys(sidebarOpen, sidebarRef, () => setSidebarOpen(false));
 
   const openChunk = (chunk: RetrievalResult) => {
     inspector.jumpTo(chunk);
@@ -120,13 +132,18 @@ export default function RAGBase() {
         />
       )}
 
+      {/* The closed phone menu is invisible, not just off screen, so Tab and screen readers skip it. */}
       <div
+        ref={sidebarRef}
+        role={sidebarOpen ? "dialog" : undefined}
+        aria-modal={sidebarOpen || undefined}
+        aria-label={sidebarOpen ? "Menu" : undefined}
         className={`
           fixed inset-y-0 left-0 z-50 flex h-full w-64 shrink-0 flex-col overflow-hidden
           border-r border-[var(--border)] bg-[var(--surface)]
-          transition-transform duration-300 ease-out
-          ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
-          md:static md:inset-auto md:z-auto md:translate-x-0
+          duration-300 ease-out
+          ${sidebarOpen ? "translate-x-0 transition-transform" : "invisible -translate-x-full transition-[transform,visibility]"}
+          md:visible md:static md:inset-auto md:z-auto md:translate-x-0
         `}
       >
         <Sidebar
@@ -148,7 +165,9 @@ export default function RAGBase() {
           <div className="flex items-center gap-1">
             <ThemeToggle />
             <button
+            ref={menuButtonRef}
             type="button"
+            aria-expanded={sidebarOpen}
             className="inline-flex h-10 w-10 items-center justify-center text-lg text-[var(--text-bright)] transition-all duration-200"
             onClick={() => setSidebarOpen((prev) => !prev)}
             aria-label={sidebarOpen ? "Close menu" : "Open menu"}
