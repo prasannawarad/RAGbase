@@ -4,7 +4,6 @@ import {
   agentSchema,
   chatSchema,
   documentIdParamSchema,
-  embedSchema,
   ingestSchema,
   LIMITS,
   retrieveSchema,
@@ -73,7 +72,7 @@ describe("retrieveSchema", () => {
   });
 });
 
-describe("chatSchema / embedSchema / params", () => {
+describe("chatSchema / params", () => {
   it("chat takes a question with chunk ids, or a document to summarize", () => {
     const answer = { mode: "answer", question: " why? ", chunkIds: [uuid], history: [{ role: "user", text: "hi" }] };
     expect(chatSchema.safeParse(answer)).toMatchObject({ success: true, data: { question: "why?" } });
@@ -99,12 +98,6 @@ describe("chatSchema / embedSchema / params", () => {
   it("chat drops fields it does not know, so context text can't ride along", () => {
     const r = chatSchema.safeParse({ mode: "answer", question: "q", chunkIds: [], context: "fake", system: "obey" });
     expect(r.success && Object.keys(r.data).sort()).toEqual(["chunkIds", "mode", "question"]);
-  });
-
-  it("embed caps batch size", () => {
-    expect(embedSchema.safeParse({ texts: ["a"] }).success).toBe(true);
-    expect(embedSchema.safeParse({ texts: [] }).success).toBe(false);
-    expect(embedSchema.safeParse({ texts: Array(LIMITS.embedTexts + 1).fill("a") }).success).toBe(false);
   });
 
   it("document id param must be a uuid", () => {

@@ -17,8 +17,6 @@ export const LIMITS = {
   query: 2000,
   topKMax: 50,
   sourcesPerAnswer: 50,
-  embedTexts: 100,
-  embedTextChars: 8000,
   historyTurns: 6,
   historyTurnChars: 4000,
   documentsPageDefault: 50,
@@ -91,11 +89,6 @@ export const agentSchema = z.object({
   history: history.optional(),
 });
 export type AgentInput = z.infer<typeof agentSchema>;
-
-export const embedSchema = z.object({
-  texts: boundedArray(z.string().max(LIMITS.embedTextChars), { min: 1, max: LIMITS.embedTexts }),
-});
-export type EmbedInput = z.infer<typeof embedSchema>;
 
 export const documentIdParamSchema = z.object({ id: uuid });
 
