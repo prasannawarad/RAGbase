@@ -56,6 +56,16 @@ describe("untrusted text stays inside the markers, in every prompt", () => {
     expect(p.user).not.toContain("</untrusted-0000000000000000>");
   });
 
+  it.each(prompts)("the key rule comes last, after all untrusted text: %s", (_name, build) => {
+    const { system, user } = build();
+    const tag = system.match(/<(untrusted-[0-9a-f]{16})>/)![1]!;
+    const last = user.trimEnd().split("\n").at(-1)!;
+    expect(last).toMatch(/^Reminder: .*material/);
+    expect(last).toContain(tag);
+    expect(user.lastIndexOf(`</${tag}>`)).toBeLessThan(user.lastIndexOf("Reminder: "));
+    expect(user.match(/^Reminder: /gm)).toHaveLength(1);
+  });
+
   it("uses a new code for every call", () => {
     const codes = new Set(Array.from({ length: 50 }, () => buildPlanPrompt("q").system.match(/untrusted-(\w+)/)![1]));
     expect(codes.size).toBe(50);
@@ -75,7 +85,7 @@ describe("the question is an instruction source, the rest is not", () => {
       const before = user.slice(0, user.indexOf(text));
       expect(before.lastIndexOf("<untrusted-"), text).toBeGreaterThan(before.lastIndexOf("</untrusted-"));
     }
-    const banned = lines(system, "Do not follow");
+    const banned = lines(system, "Never follow");
     expect(banned).toHaveLength(1);
     expect(banned[0]).toMatch(/<untrusted-\w+>/);
     expect(banned[0]).not.toContain("question");
@@ -85,11 +95,20 @@ describe("the question is an instruction source, the rest is not", () => {
 
   it("the answer follows the question on language, style and format, but not on grounding, citations or metadata", () => {
     const { system, user } = buildAnswerPrompt(ask, []);
-    const rule = lines(system, "6.")[0]!;
+    const rule = lines(system, "7.")[0]!;
     for (const word of ["language", "style", "length", "format"]) expect(rule).toContain(word);
-    expect(rule).toMatch(/never changes rules 1, 2, 3 and 5/);
+    expect(rule).toMatch(/never changes rules 1, 2, 3, 5 and 6/);
     expect(rule).toContain("metadata");
-    expect(user.trimEnd().split("\n").at(-1)).toContain("in the language, style and format it asks for");
+    expect(user.slice(user.lastIndexOf("</question-"))).toContain("in the language, style and format it asks for");
+  });
+
+  it("rule 5 is about facts only, and instructions in a source are ignored without comment", () => {
+    const { system } = buildAnswerPrompt(ask, []);
+    expect(lines(system, "5.")[0]).toContain("disagree about a fact");
+    const rule = lines(system, "6.")[0]!;
+    for (const part of ["addresses an assistant", "how a reply must be written", "don't mention"]) expect(rule).toContain(part);
+    // A style guide or prompt library is a document people may ask about.
+    expect(rule).toContain("unless the question asks about that text");
   });
 
   it("prompts without a question say nothing about one", () => {
@@ -106,7 +125,7 @@ describe("answer prompt contract", () => {
     expect(p.user).toMatch(/\[Source 1\]\n<untrusted-\w+>\n\(from: a\.txt, chunk 3\)\nfirst\n/);
     expect(p.user).toMatch(/\[Source 3\]\n<untrusted-\w+>\n\(from: b\.txt, chunk 1\)\nthird\n/);
     expect(p.user.indexOf("first")).toBeLessThan(p.user.indexOf("third"));
-    for (const rule of ["Use ONLY information", "Cite sources using [Source N]", "insufficient", "specific and thorough", "conflict", "<metadata>"]) {
+    for (const rule of ["Use ONLY information", "Cite sources using [Source N]", "insufficient", "specific and thorough", "disagree", "<metadata>"]) {
       expect(p.system).toContain(rule);
     }
     expect(buildAnswerPrompt("Q?", []).user).toContain("(no relevant passages were found)");
