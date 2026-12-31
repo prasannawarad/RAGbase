@@ -44,6 +44,7 @@ Most RAG examples rely only on vector search and client-side logic. RAGBase adds
 * 📚 Source attribution with `[Source N]` citations and a sources drawer (Esc closes, focus is trapped)
 * 🗂 Paginated document list and a chunk inspector (browse + search)
 * 📊 Analytics dashboard (chunks per document, confidence distribution)
+* 🛡 Prompt-injection defences: isolated prompts, a server-side filter for citations and links, redacted traces and a red-team set
 * 🔐 Email or guest sign-in, nonce Content-Security-Policy, rate limits and daily budgets
 * 🔭 Structured logs, `/api/health`, optional Langfuse tracing and Sentry error reporting
 * ⚠️ A visible notice when search falls back to mock embeddings or an answer is cut off
@@ -99,6 +100,7 @@ Client → /api/retrieve → embed query (Gemini) → vector (+ full-text, RRF) 
 
 * **Groq primary, Gemini fallback** — fast inference with a second provider when it fails
 * **Search inside Postgres** — HNSW and full-text indexes, so the API server never loads the whole corpus
+* **The server writes every prompt** — the browser sends a question and chunk ids, and answers are filtered before they leave
 * **Row Level Security** — the database refuses cross-user access even if the app has a bug
 * **Ingestion as a state machine** — resumable without a queue service
 
@@ -123,6 +125,7 @@ src/
 │   ├── agent/          ← LangGraph graph, prompts, stream events
 │   ├── api/            ← request schemas, error contract, document queries
 │   ├── client/         ← browser-side API clients, PDF extraction
+│   ├── llmSecurity/    ← prompt isolation, answer filter, trace redaction
 │   ├── security/       ← CSP, cookie flags, auth timeouts
 │   ├── supabase/
 │   └── …               ← search, chunker, ingest worker, providers, rate limit, cache, logger
@@ -199,7 +202,9 @@ npm test
 ```
 
 CI runs these and a build, and applies the migrations to a scratch Postgres to run the SQL assertions.
-Retrieval and answer quality are measured separately: see [`evals/README.md`](evals/README.md).
+Retrieval quality, answer quality and resistance to prompt injection are measured separately with a live model: see
+[`evals/README.md`](evals/README.md). The defences reduce the risk of prompt injection; they do not remove it
+(limits in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §6).
 
 ---
 
@@ -231,7 +236,7 @@ origin in the browser, for example `http://localhost:3000`.
 
 ## 🔮 Future Improvements
 
-* LLM security and governance: prompt-injection defence, PII handling, output checks
+* Stronger PII handling: detect names and addresses, not only patterns
 * A queue to drive ingestion when the browser is closed
 * Browser end-to-end tests
 
