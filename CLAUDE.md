@@ -48,7 +48,7 @@ Copy `.env.example` to `.env.local`; it documents each one.
 | `LANGFUSE_SECRET_KEY` / `_PUBLIC_KEY` / `_BASEURL` | Optional tracing |
 | `LANGFUSE_RAW_CONTENT` | `true` turns off trace redaction |
 | `SENTRY_DSN` / `LOG_LEVEL` | Optional error reporting (server only) and log threshold |
-| `DAILY_CHAT_LIMIT` | Per-user daily LLM budget: chat, agent, and searches with rewrite/rerank (default 300) |
+| `DAILY_CHAT_LIMIT` | Per-user daily LLM limit (default 300), counted apart for answers (chat, agent) and for searches with rewrite/rerank |
 | `ALLOW_MOCK_EMBEDDINGS` | `true` allows mock vectors at ingest (offline demos; default off) |
 | `EVAL_EMAIL` / `EVAL_PASSWORD` | Account the eval scripts sign in as |
 
@@ -60,7 +60,7 @@ Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `
 
 **Ingest** (resumable): `POST /api/ingest` dedups by content hash, stores chunk text in `ingest_chunks` (202) → the client calls `POST /api/ingest/:id/process` until done; each call claims a leased batch, embeds (768 dims, L2-normalized) and upserts into `chunks`. `src/lib/ingestWorker.ts`: `indexed` only when all chunks are stored; 3 failed attempts per chunk, or staging that died (2 min), → `failed` with Retry. Retry rebuilds missing chunks from `documents.raw_text`, so `joinChunks`' blank-line separator and the chunker's "no blank line inside a chunk" belong together.
 
-**Retrieve:** `POST /api/retrieve` → embed query → RPC `match_chunks` (HNSW, L2) or `hybrid_search_chunks` (HNSW ∪ full-text, RRF k=60; `ts_rank_cd` is returned as `bm25Score`). Optional `rewrite`, `rerank`, `filterDocumentId`; rewrite and rerank fail open. A search using either costs one unit of the daily LLM budget (a cache hit costs none); once spent, both are skipped, results still come back with `llmBudgetSpent: true`, uncached. Response also carries `degraded` / `embeddingSource`.
+**Retrieve:** `POST /api/retrieve` → embed query → RPC `match_chunks` (HNSW, L2) or `hybrid_search_chunks` (HNSW ∪ full-text, RRF k=60; `ts_rank_cd` is returned as `bm25Score`). Optional `rewrite`, `rerank`, `filterDocumentId`; rewrite and rerank fail open. A search using either costs one unit of the daily search-step budget (a cache hit costs none); once spent, both are skipped, results still come back with `llmBudgetSpent: true`, uncached. Response also carries `degraded` / `embeddingSource`.
 
 **Generate:** `POST /api/chat` `{ mode: "answer", question, chunkIds, history? }` or `{ mode: "summary", documentId }`. The server loads the text under RLS and writes the prompt. Chain: `groq stream → gemini stream → groq text → gemini text → fixed fallback text`. Streams `text/plain` with `X-Chat-Stream: 1`, else JSON `{ mode: "text" | "summary" }`. A mid-stream failure breaks the response; the UI keeps the text and marks it interrupted.
 

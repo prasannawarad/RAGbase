@@ -123,14 +123,14 @@ describe("mock embedding fallback is loud", () => {
   });
 });
 
-describe("/api/retrieve: rewrite and rerank share the daily LLM budget", () => {
+describe("/api/retrieve: rewrite and rerank have a daily LLM budget", () => {
   const docs = Array.from({ length: 6 }, (_, i) => ({ id: `d${i}`, text: `t${i}`, metadata: {} }));
   const ask = async (options: object, headers?: Record<string, string>) =>
     (await retrieve(post("/api/retrieve", { query: "q", topK: 2, ...options }, headers))).json();
   const ids = (body: { results: { id: string }[] }) => body.results.map((x) => x.id);
   const unitsLeft = async () => {
     let n = 0;
-    while (!(await guardLlmBudget("user-1"))) n++;
+    while (!(await guardLlmBudget("user-1", "search"))) n++;
     return n;
   };
 
@@ -171,6 +171,13 @@ describe("/api/retrieve: rewrite and rerank share the daily LLM budget", () => {
     // Cached under "reranked", the plain order would outlive the budget reset.
     expect(m.cacheSet.mock.calls.filter((c) => String(c[0]).startsWith("ret:"))).toEqual([]);
     expect(records().at(-1)).toMatchObject({ msg: "request completed", llmBudgetSpent: true });
+  });
+
+  it("never takes from the budget for answers", async () => {
+    for (let i = 0; i < 5; i++) await ask({ rewrite: true, rerank: true });
+    let answers = 0;
+    while (!(await guardLlmBudget("user-1", "answer"))) answers++;
+    expect(answers).toBe(3);
   });
 
   it("a plain search is unaffected by a spent budget", async () => {

@@ -200,11 +200,12 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 ### D3.2 Rate-limit algorithm and layers
 - **Options:** fixed window · sliding window · token bucket; IP only vs IP + user
 - **Chosen:** sliding window (`@upstash/ratelimit`, atomic Lua script), at **two layers** — per IP before
-  auth, per user after auth — plus **per-user daily budgets**: one for LLM use (default 300,
-  `DAILY_CHAT_LIMIT`) and one for `ingest` (100).
-- **What the LLM budget counts:** each chat request, each agent request, and each search that asks for rewrite and/or
-  rerank (one unit, and none on a cache hit). Chat and agent answer 429 once it is spent. Search still works without an LLM,
-  so it skips both steps, returns `llmBudgetSpent: true` and does not cache the result.
+  auth, per user after auth — plus **per-user daily budgets**: answers and LLM search steps
+  (`DAILY_CHAT_LIMIT` each, default 300) and `ingest` (100).
+- **What the LLM budgets count:** answers: each chat, summary and agent request, 429 once spent. Search steps: each search
+  that asks for rewrite and/or rerank (one unit, and none on a cache hit). Search still works without an LLM, so once they
+  are spent it skips both steps, returns `llmBudgetSpent: true` and does not cache the result. The two are counted apart
+  because a shared budget let a search use up the answer it was for.
 - **Why:** a fixed window lets a client burst 2× the limit at a window boundary; sliding doesn't. IP-only
   limits fail both ways (rotating IPs evades them; a shared office IP punishes innocent users), so the user
   layer is the real control. The daily budget protects the shared free-tier LLM quota, which is the actual
