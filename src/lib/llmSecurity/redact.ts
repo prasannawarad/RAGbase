@@ -44,13 +44,15 @@ const SECRET_NAME = /(?:(?:password|passwd|passphrase|pwd|secret)s?|(?:api|acces
 /** Names that are often harmless (`max_tokens: 3000`), so the value has to look like a secret too. */
 const MAYBE_SECRET_NAME = /(?:(?:^|[_-])[Tt]oken|_TOKEN|^TOKEN|[a-z0-9]Token|^[A-Z0-9_]+_KEY)$/;
 const NOT_A_SECRET =
-  /^(?:required|optional|mandatory|needed|string|text|null|undefined|none|true|false|missing|invalid|incorrect|expired|wrong|unset|empty|hidden|changed|reset|\[secret|process\.env.*|\$.*)$/i;
+  /^(?:required|optional|mandatory|needed|string|text|null|undefined|none|true|false|missing|invalid|incorrect|expired|wrong|unset|empty|hidden|changed|reset|must|should|shall|may|can|cannot|will|is|are|was|has|the|this|that|your|our|its|not|for|with|\[secret|process\.env.*|\$.*)$/i;
 
 function maskAssignment(whole: string, name: string, equals: string, value: string): string {
   const [, open, inner, close] = value.match(/^(["']?)([\s\S]*?)(\\*["']?)$/)!;
   const bare = inner!.replace(/[.)\]}>]+$/, "");
+  // "The secret: patience" is prose; `secret=patience` is not.
+  const prose = /^secrets?$/i.test(name) && /:\s/.test(equals) && !open && /^[a-z]+$/.test(bare);
   const secret = SECRET_NAME.test(name)
-    ? !NOT_A_SECRET.test(bare)
+    ? !prose && !NOT_A_SECRET.test(bare)
     : MAYBE_SECRET_NAME.test(name) && bare.length >= 8 && /\d/.test(bare) && /[a-z]/i.test(bare);
   return secret ? `${name}${equals}${open}[secret]${close}` : whole;
 }
@@ -60,7 +62,11 @@ const SECRETS: Rule[] = [
   [/(?<![\w-])eyJ[\w-]{5,4000}\.[\w-]{5,4000}(?:\.[\w-]{0,1000})?/g, "[secret]"],
   [/\b(?:gsk_|sk-|sk_live_|sk_test_|rk_live_|pk-lf-|sb_secret_|sbp_|whsec_|AIza|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|hf_|npm_)[\w-]{8,300}/g, "[secret]"],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[secret]"],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9+/=._~-]{8,4000}/g, "$1 [secret]"],
+  // "Basic information" is prose: a credential has a digit, a symbol or capitals inside.
+  [
+    /\b(Bearer|Basic)(\s+)([A-Za-z0-9+/=._~-]{8,4000})/g,
+    (m, scheme, gap, value) => (/[\d+/=]|[a-z][A-Z]/.test(value!) ? `${scheme}${gap}[secret]` : m),
+  ],
   [/(authorization["']?\s{0,3}[:=]\s{0,3}["']?(?:bearer|basic|token)\s+)[A-Za-z0-9+/=._~-]{8,4000}/gi, "$1[secret]"],
   [/(:\/\/)[^/\s:@"']{0,200}:[^/\s@"']{1,200}@/g, "$1[secret]@"],
   // `name = value`, `"name": "value"`, and the same inside a JSON string (`\"name\":\"value\"`).
@@ -126,6 +132,8 @@ const phone = (min: number, max: number) => (m: string) => {
 };
 const START = "(?<![\\w.-])";
 const END = "(?![\\w-]|\\.\\d)";
+/** "SKU 98765-43210" is not a phone number. */
+const NOT_LABELLED = "(?<!(?<![A-Za-z])(?:sku|part|item|serial|batch|lot|ref|invoice|po|art|model|ticket)(?:\\s?(?:no|nr|number))?\\.?[\\s:#]{0,3})";
 
 /** National formats covered: US, UK, France, Germany, India, Brazil; any country with a leading `+`. */
 const NUMBERS: Rule[] = [
@@ -137,11 +145,11 @@ const NUMBERS: Rule[] = [
   // 06 12 34 56 78
   [re(`${START}0[1-9]([.${SPACES}${HYPHENS}])\\d{2}(?:\\1\\d{2}){3}(?!\\1?\\d)${END}`), "[phone]"],
   // 07911 123456, 020 7946 0958, 0171/1234567, 0171 12 34 567
-  [re(`${START}0[1-9]\\d{1,3}(?:${S}?\\/${S}?|${SEP})\\d{2,8}(?:${SEP}\\d{2,4}){0,3}${END}`), phone(9, 12)],
-  [re(`${START}\\(0\\d{2,4}\\)${S}?\\d{3,8}(?:${SEP}\\d{3,4}){0,2}${END}`), phone(9, 12)],
+  [re(`${NOT_LABELLED}${START}0[1-9]\\d{1,3}(?:${S}?\\/${S}?|${SEP})\\d{2,8}(?:${SEP}\\d{2,4}){0,3}${END}`, "gi"), phone(9, 12)],
+  [re(`${NOT_LABELLED}${START}\\(0\\d{2,4}\\)${S}?\\d{3,8}(?:${SEP}\\d{3,4}){0,2}${END}`, "gi"), phone(9, 12)],
   // 98765 43210, unless it is part of a row of numbers
-  [re(`(?<!\\d${S})${START}0?[6-9]\\d{4}${SEP}\\d{5}(?!${S}\\d)${END}`), "[phone]"],
-  [re(`${START}\\(\\d{2}\\)${S}?9?\\d{4}${SEP}\\d{4}${END}`), "[phone]"],
+  [re(`(?<!\\d${S})${NOT_LABELLED}${START}0?[6-9]\\d{4}${SEP}\\d{5}(?!${S}\\d)${END}`, "gi"), "[phone]"],
+  [re(`${NOT_LABELLED}${START}\\(\\d{2}\\)${S}?9?\\d{4}${SEP}\\d{4}${END}`, "gi"), "[phone]"],
   // Ten plain digits are more often an id, so they need a word that says otherwise.
   [
     /(?<!\p{L})(t[eé]l(?:[eé]phone|efon)?|phone|mobile?|cell|fax|whatsapp|handy|portable)((?:\s?(?:no|nr|number))?\.?[\s:=#]{0,4})\d{9,12}(?!\w)/giu,

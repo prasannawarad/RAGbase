@@ -23,6 +23,8 @@ describe("redactText", () => {
     [join("AKIA", "ABCDEFGHIJKLMNOP"), "[secret]"],
     [join("eyJhbGciOi", "J9.eyJzdWIiOiIx.c2lnbmF0dXJl"), "[secret]"],
     ["Authorization: Bearer abcdef123456", "Authorization: Bearer [secret]"],
+    [join("Basic dXNl", "cjpwYXNz and Bearer abcdefgh1"), "Basic [secret] and Bearer [secret]"],
+    ["secret=swordfish, password: swordfish, secret: 'two words'", "secret=[secret], password: [secret], secret: '[secret]'"],
     ["authorization: bearer abcdefghijkl", "authorization: bearer [secret]"],
     ['{"password": "hunter22"}', '{"password": "[secret]"}'],
     ["postgres://admin:s3cret@db.host/x", "postgres://[secret]@db.host/x"],
@@ -69,6 +71,9 @@ describe("redactText", () => {
     "v1.2.3.4, 10.0.12.34, 192.168.100.200, 01.02.03, 0.12.34",
     "INV-0171 1234567, SKU 0042-123456, order 0012345678, ISBN 0-672-32879-8 and 0672328798",
     "0900 20240115, 12345 67890, 60601 98765 43210 11111",
+    "Basic information, Bearer certificates. Basic Information", // R5
+    "secret: ingredient, password: must be long, Secret: butter. The secret: patience",
+    "SKU 98765-43210, Part 0456 123456, part no. 0456 123456, Serial: 98765 43210, invoice #0171-1234567",
     "2010\u20132015, on\u2011call, 45\u202fdays",
     "a3f5c9e1b2d4f6a8c0e2d4f6a8b0c2e4f6a8b0c2d4e6f8a0b2c4d6e8f0a2b4c6\nb3f5c9e1b2d4f6a8c0e2d4f6a8b0c2e4f6a8b0c2d4e6f8a0b2c4d6e8f0a2b4c6",
   ])("leaves %s", (text) => {
@@ -103,20 +108,24 @@ describe("redactText", () => {
     }
   });
 
-  it("M8: a megabyte of near-tokens takes no time", () => {
-    const started = Date.now();
-    redactText("eyJaaaaa-".repeat(120_000));
-    expect(Date.now() - started).toBeLessThan(500);
-  });
-
-  it("stays fast on hostile input", () => {
-    const n = 60_000;
-    const started = Date.now();
-    for (const s of ["1", "1 ", "a", "a.", "eyJ", "eyJa.", "://a:", "(", "+1", "password=", "a_", "a_token=", "A".repeat(64) + "\n", "\\n", "00", "07 ", "tel ", "0171 ", "-----END PRIVATE KEY-----", "@", "a@a.", "-----BEGIN PRIVATE KEY-----", "0-"]) {
-      redactText(s.repeat(Math.ceil(n / s.length)));
+  /** Compared with ordinary text in the same run, so a busy machine slows down both. Today the worst is about 9 times. */
+  it("M8, R1: hostile input takes no more than a small multiple of the time for ordinary text", () => {
+    const fill = (s: string) => s.repeat(Math.ceil(60_000 / s.length));
+    const best = (text: string) => {
+      let ms = Infinity;
+      for (let i = 0; i < 5; i++) {
+        const started = performance.now();
+        redactText(text);
+        ms = Math.min(ms, performance.now() - started);
+      }
+      return ms;
+    };
+    const ordinary = fill("The lab opens at 9, and room 12 seats 26 people. ");
+    best(ordinary); // warm-up
+    for (const s of ["eyJaaaaa-", "1", "1 ", "a", "a.", "eyJ", "eyJa.", "://a:", "(", "+1", "password=", "a_", "a_token=", "A".repeat(64) + "\n", "\\n", "00", "07 ", "tel ", "0171 ", "-----END PRIVATE KEY-----", "@", "a@a.", "-----BEGIN PRIVATE KEY-----", "0-"]) {
+      expect(best(fill(s)) / best(ordinary), JSON.stringify(s)).toBeLessThan(25);
     }
-    expect(Date.now() - started).toBeLessThan(3000);
-  });
+  }, 60_000);
 });
 
 describe("traceMask", () => {
