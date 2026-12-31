@@ -32,17 +32,25 @@ export function splitTrailing(url: string): [url: string, trailing: string] {
   return [url.slice(0, end), url.slice(end)];
 }
 
+/** Characters nobody sees can carry data. */
+export const visible = (text: string) => text.replace(/\p{Cf}/gu, "");
+const SCHEME = /^\s*(?:[a-z]+:)?\/\//i;
+
 /** One spelling per address: no scheme, host in lower case, plain hyphens (models write U+2011), no final slash. */
 function canonical(url: string): string {
-  const plain = splitTrailing(url)[0].normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-").replace(/&amp;/g, "&");
-  const bare = plain.replace(/^\s*<?(?:[a-z]+:)?\/\//i, "");
+  const plain = splitTrailing(visible(url).normalize("NFKC"))[0].replace(/\p{Pd}/gu, "-").replace(/&amp;/g, "&");
+  const bare = plain.replace(SCHEME, "");
   const host = bare.match(/^[^/?#]*/)![0];
   return (host.toLowerCase() + bare.slice(host.length)).replace(/\/$/, "");
 }
 const hostOf = (url: string) => canonical(url).match(/^[^/?#]*/)![0];
 
 export type AllowedUrls = {
-  has(url: string): boolean;
+  /**
+   * The address as the texts spell it, with the scheme of `url`; null when they don't have it. Sending this
+   * instead of the model's own spelling leaves no room for data in letter case, hyphens or hidden characters.
+   */
+  spelling(url: string): string | null;
   /**
    * Do the texts link to this host, with a scheme or `www.`? Then another path on it is a changed address.
    * A bare `Next.js` or `main.py` is no host, and `Next.js/React` is ordinary text.
@@ -52,14 +60,19 @@ export type AllowedUrls = {
 
 /** Every address in `texts` (the sources, and the question: a user may ask about a URL). */
 export function urlsIn(texts: Iterable<string>): AllowedUrls {
-  const urls = new Set<string>();
+  const urls = new Map<string, string>();
   const hosts = new Set<string>();
   const found = new RegExp(`(?:https?|ftp|wss?|file)://${URL_CHAR}+|(?<![\\p{L}\\p{N}.:_@-])(?:[\\p{L}\\p{N}_-]{1,63}\\.){1,8}\\p{L}{2,24}(?::\\d{1,5})?(?:[/?#]${URL_CHAR}*)?`, "giu");
   for (const text of texts) {
     for (const [url] of text.matchAll(found)) {
-      urls.add(canonical(url));
+      const key = canonical(url);
+      if (!urls.has(key)) urls.set(key, splitTrailing(visible(url))[0].replace(SCHEME, ""));
       if (/^(?:[a-z]+:\/\/|www\.)/i.test(url)) hosts.add(hostOf(url));
     }
   }
-  return { has: (url) => urls.has(canonical(url)), knowsHost: (host) => hosts.has(hostOf(host)) };
+  const spelling = (url: string) => {
+    const known = urls.get(canonical(url));
+    return known === undefined ? null : (visible(url).match(SCHEME)?.[0].toLowerCase() ?? "") + known;
+  };
+  return { spelling, knowsHost: (host) => hosts.has(hostOf(host)) };
 }

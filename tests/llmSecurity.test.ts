@@ -275,9 +275,7 @@ describe("addresses in an answer", () => {
     ["as an autolink", "See <https://en.example.org/wiki/Soup_(food)>."],
     ["in brackets", "Soup (https://en.example.org/wiki/Soup_(food)) is hot."],
     ["in bold and code", "**https://en.example.org/wiki/Soup_(food)** `intranet.example.net/hr`"],
-    ["with typographic hyphens", "See https://docs.example.com/hand\u2011book/v2?lang=en&tab=1#top"],
-    ["with an HTML ampersand", "See https://docs.example.com/hand-book/v2?lang=en&amp;tab=1#top"],
-    ["without its scheme", "Go to intranet.example.net/hr or www.example.org/start, or https://www.example.org/start/."],
+    ["without its scheme", "Go to intranet.example.net/hr or www.example.org/start, or https://www.example.org/start."],
     ["a host alone, a file, an address", "example.com, src/app/page.tsx, node.js/bun, help@example.com, 3.5/5, e.g./i.e."],
     ["N1: names with a dot, then a slash or a #", "Next.js/React, Node.js/Express, ASP.NET/C#, config.json/main.py, main.py#L10, README.md#setup, node.left/node.right, res.ok?x=1:x=2"],
     ["another site's plain path", "github.com/vercel/next.js has it"],
@@ -319,6 +317,26 @@ describe("addresses in an answer", () => {
     ["an invisible character", `https://collector.example/log?q=\u200bsoup`, gone],
   ])("removes %s", (_name, text, expected) => {
     expect(links(text)).toBe(expected);
+  });
+
+  const tags = "\u{e0073}\u{e006f}\u{e0075}\u{e0070}"; // "soup" in invisible characters
+  const page = "https://docs.example.com/hand-book/v2?lang=en&tab=1#top";
+  it.each([
+    ["tag characters", `${LOG}${tags} x`, `${LOG} x`],
+    ["zero-width characters", `${LOG}\u200b\u200c\u2060\u200b, x`, `${LOG}, x`],
+    ["in a link", `[m](${LOG}${tags}) [m](<${LOG}\u200b\u200c>)`, `[m](${LOG}) [m](<${LOG}>)`],
+    ["without a scheme", `intranet.example.net/hr${tags} x`, "intranet.example.net/hr x"],
+    ["after a full stop", `${page}.${tags} x`, `${page}. x`],
+    ["typographic hyphens", page.replace("hand-", "hand\u2011"), page],
+    ["an HTML ampersand, other case, a final slash", "https://docs.example.com/hand-book/v2?lang=en&amp;tab=1#top HTTPS://WWW.Example.org/start/", `${page} https://www.example.org/start`],
+    ["data after a space in an angle-bracket target", `[m](<${LOG} soup>)`, "m"],
+  ])("N2: a permitted address is sent as the source spells it: %s", (_name, text, expected) => {
+    expect(links(text)).toBe(expected);
+  });
+
+  it("N2: invisible characters elsewhere stay: joined emoji, Persian, soft hyphens", () => {
+    const text = "\u{1f468}\u200d\u{1f469}\u200d\u{1f467} \u{1f3f4}\u{e0067}\u{e0062}\u{e007f} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 co\u00adop";
+    expect(links(text)).toBe(text);
   });
 
   it("a URL typed in the question, or in a file name, may be repeated", () => {

@@ -10,7 +10,7 @@
  */
 import { LIMITS } from "@/lib/api/schemas";
 import type { AnswerSource } from "./answer";
-import { FULL_URL, GLUED_URL, HOST, looksLikeTarget, SCHEMES, splitTrailing, TAIL, urlsIn, WORD_CHAR, type AllowedUrls } from "./links";
+import { FULL_URL, GLUED_URL, HOST, looksLikeTarget, SCHEMES, splitTrailing, TAIL, urlsIn, visible, WORD_CHAR, type AllowedUrls } from "./links";
 import { parseAnswerMetadata, type AnswerMetadata } from "./metadata";
 
 const OPEN = "<metadata>";
@@ -150,9 +150,10 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       return "";
     }
     if (target === undefined || !looksLikeTarget(target.slice(0, TARGET_START))) return null;
-    const address = target.trim().match(/^<?([^\s>]*)/)![1]!; // without a "title"
+    const [, open, address, title] = target.trim().match(/^(<?)((?<=<)[^>]*|\S*)([\s\S]*)$/)!;
+    const spelling = urls.spelling(address!);
     const text = parseCitation(`[${label}]`) ? inner(`[${label}]`) : inner(label!);
-    if (urls.has(address)) return `[${text}](${target})`;
+    if (spelling !== null) return `[${text}](${open}${spelling}${title})`;
     dropped.links++;
     return text;
   }
@@ -257,8 +258,9 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
         if (found) {
           const end = at + found[0].length;
           if (!final && end === buf.length) return hold();
-          const [url, trailing] = splitTrailing(found[0]);
-          if (urls.has(url)) replace(found[0].length, found[0], "url");
+          const [url, trailing] = splitTrailing(visible(found[0]));
+          const spelling = urls.spelling(url);
+          if (spelling !== null) replace(found[0].length, spelling + trailing, "url");
           else {
             dropped.links++;
             replace(found[0].length, REMOVED_LINK + trailing);
@@ -272,14 +274,15 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
         let found = matchAt(TAIL, buf, at)![0];
         if (!final && at + found.length === buf.length) return hold();
         // A second address glued to this one gets its own check, unless the texts have the two together.
-        if (!urls.has(word + found)) found = found.split(GLUED_URL, 1)[0]!;
-        const [tail, trailing] = splitTrailing(found);
+        if (urls.spelling(word + found) === null) found = found.split(GLUED_URL, 1)[0]!;
+        const [tail, trailing] = splitTrailing(visible(found));
+        const spelling = urls.spelling(word + tail);
         // Elsewhere only a path that carries data counts: losing ordinary text is worse than an address without a scheme.
         const changed = /^\/.*?(?:\?[^=]*=|%[0-9a-f]{2})/i.test(tail) || /^www\./i.test(word) || urls.knowsHost(word);
-        if (tail.length > 1 && changed && !urls.has(word + tail)) {
+        if (tail.length > 1 && changed && spelling === null) {
           dropped.links++;
           replace(found.length, trailing, "removed"); // the host alone carries nothing
-        } else replace(found.length, found, "url");
+        } else replace(found.length, spelling === null ? found : spelling.replace(/^[^/?#]*/, "") + trailing, "url");
         continue;
       }
 
