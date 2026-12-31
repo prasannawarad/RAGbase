@@ -45,6 +45,8 @@ describe("text that only looks like Markdown is left exactly as it is", () => {
     "a | b",
     "x\n---\ny",
     "> quote",
+    "+ 20% on last year",
+    "+ €5 more",
     "\\[ \\frac{840-700}{700} \\times 100\\% = 20\\% \\]",
     "$x^2$ and \\( a+b \\) and x_i + y_i",
     "\\*not italic\\*",

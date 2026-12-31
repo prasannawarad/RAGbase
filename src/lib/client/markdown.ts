@@ -186,7 +186,8 @@ function splitRow(line: string, open = false): string[] {
 const isDelimiterRow = (line: string) => line.includes("|") && line.includes("-") && splitRow(line).every((c) => /^:?-+:?$/.test(c));
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
-const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
+/** "+ 20%" is an amount, not a bullet: hiding the sign would change what it says. */
+const LIST_ITEM = /^([ \t]*)([-*]|\+(?![ \t]+\p{Sc}?\d)|\d{1,9}[.)])[ \t]+(\S.*)$/u;
 const FENCE = /^([ \t]*)(`{3,}|~{3,})([^`]*)$/;
 const indentOf = (space: string) => space.replace(/\t/g, "    ").length;
 
