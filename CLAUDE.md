@@ -112,4 +112,3 @@ Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `
 - No deploy workflow, no down migrations, no queue or background worker (the browser drives ingestion).
 - No CORS (same-origin only).
 - The hosted Supabase project, Vercel, real Upstash and real Sentry are not verified against this code.
-- `RAGBaseErrorBoundary.tsx` is not imported anywhere.
