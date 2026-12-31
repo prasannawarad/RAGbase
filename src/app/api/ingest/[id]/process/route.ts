@@ -84,7 +84,7 @@ async function processIngest(req: Request, context: { params: Promise<{ id: stri
     });
     if (!result) return apiError(404, "not_found", "Document not found");
     addLogFields({ documentId: params.data.id, ingestStatus: result.status, chunksDone: result.chunksDone });
-    // result.error is not logged: it can be provider text. The cause was logged where it was thrown.
+    // The cause was logged where it was thrown; result.error only says it in plain words.
     if (result.status === "failed") logger.warn("ingestion failed");
     else if (result.retrying) logger.warn("ingestion step failed, will retry");
     if (result.status === "indexed") await bumpUserCacheVersion(user.id);

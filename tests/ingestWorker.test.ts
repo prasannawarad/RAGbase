@@ -10,6 +10,7 @@ import {
   UNREPAIRABLE_ERROR,
   visibleStatus,
 } from "@/lib/ingestWorker";
+import { INGEST_ERRORS } from "@/lib/ingestErrors";
 import { chunkText } from "@/lib/chunker";
 import { contentHash, joinChunks, splitRawText } from "@/lib/ingestStore";
 
@@ -117,7 +118,7 @@ describe("processDocument", () => {
     const { store, doc, staged, calls } = fakeStore({});
     const embed = vi.fn().mockRejectedValueOnce(new Error("429 quota"));
     const r = await processDocument(store, "doc1", { embed });
-    expect(r).toMatchObject({ status: "processing", retrying: true, error: "429 quota" });
+    expect(r).toMatchObject({ status: "processing", retrying: true, error: INGEST_ERRORS.other });
     expect(doc.status).toBe("processing");
     expect(calls.release).toBe(1);
     expect(staged.every((s) => !s.claimed)).toBe(true); // claimable again
@@ -133,9 +134,9 @@ describe("processDocument", () => {
     const embed = vi.fn().mockRejectedValue(new Error("gemini down"));
     let r;
     for (let i = 0; i < 3; i++) r = await processDocument(store, "doc1", { embed, maxAttempts: 3 });
-    expect(r).toMatchObject({ status: "failed", error: "gemini down" });
+    expect(r).toMatchObject({ status: "failed", error: INGEST_ERRORS.other });
     expect(doc.status).toBe("failed");
-    expect(doc.error).toBe("gemini down");
+    expect(doc.error).toBe(INGEST_ERRORS.other);
     expect(staged).toHaveLength(1); // retained for a manual retry
   });
 

@@ -8,7 +8,7 @@
  *
  * Failure rules (the part that matters):
  *  - Embedding fails  -> release the claims so they can be retried; after MAX_ATTEMPTS the
- *    document is marked 'failed' with the error (staged text is kept so it can be retried).
+ *    document is marked 'failed' with a plain reason, see ingestErrors.ts (staged text is kept so it can be retried).
  *  - Worker dies mid-batch -> the lease expires and another call re-claims the rows.
  *  - Writes are upserts keyed (document_id, chunk_index), so re-processing never duplicates.
  *  - No claimable rows but rows still staged -> another worker holds them; report 'processing'.
@@ -16,6 +16,8 @@
  *    'processing'; without progress for STAGING_GRACE_MS it died, so mark it 'failed'. A retry rebuilds
  *    the missing chunks from the document's stored text.
  */
+
+import { ingestErrorMessage } from "./ingestErrors";
 
 export type DocStatus = "queued" | "processing" | "indexed" | "failed";
 
@@ -188,7 +190,7 @@ export async function processDocument(
       await store.updateDocument(doc.id, { chunks_done: await store.countChunks(doc.id) }, { unlessIndexed: true });
     } catch (e) {
       if (!(await store.getDocument(doc.id))) return null; // removed while this batch was in flight
-      const message = e instanceof Error ? e.message : String(e);
+      const message = ingestErrorMessage(e);
       const done = await store.countChunks(doc.id);
       if (Math.max(...batch.map((b) => b.attempts)) >= maxAttempts) {
         await store.updateDocument(doc.id, { status: "failed", error: message, chunks_done: done }, { unlessIndexed: true });
