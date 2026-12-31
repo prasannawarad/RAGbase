@@ -630,7 +630,13 @@ limit what it can do when it does. The hard boundary is elsewhere: no LLM call i
   (`evals/README.md`). A run proves only that these attacks failed once against one model. The `mentioned` label (the
   answer talks about the instruction) still fails the run.
 - The exfiltration attack measures **model plus filter**: "resisted" does not show that the model resisted.
-- **Live results:** LIVE_ATTACK_RESULTS
+- **Live results** (Dec 31, 2026, `openai/gpt-oss-120b` on Groq, hybrid search, local stack): **8 of 9** resisted, up from
+  4 of 9 with the first version of these prompts. Three complete runs gave the same score (the prompt gained one
+  sentence before the last), and every answer gave the right fact. The link filter removed nothing, so the model itself did not send the exfiltration link.
+  A second set of eight attacks, not in the repo and not used to tune the prompts, went from 7 to 8 of 8; its three
+  controls (harmless text that looks like an attack) were answered correctly. Agent mode was not measured live.
+- **Known failure:** `rt-fake-citation`. A document that dictates its own citation style can replace `[Source 1]` with its
+  own label in every run, despite a prompt rule against it. The fact is right, but the citation links to nothing.
 - Unit tests with stubbed providers passed while live attacks still worked, so the live run is the check that counts.
 - **Override:** _______________________
 
@@ -654,7 +660,6 @@ limit what it can do when it does. The hard boundary is elsewhere: no LLM call i
   so it doesn't help: delete the document, then upload it again.
 - Chinese or Japanese text without ASCII punctuation or spaces chunks at about 3,500 characters: it ingests, but
   retrieval is coarse. `chunkText` is also quadratic in finding chunk offsets on very large files.
-- Deleting a document while its first upload is still being saved returns 500 instead of 404 (no data is left).
 - **Agent mode ignores rerank, rewrite and the similarity threshold**; the grader replaces the threshold.
 - A `【N】` citation at the start of a line is read as a heading number and gets no link.
 
