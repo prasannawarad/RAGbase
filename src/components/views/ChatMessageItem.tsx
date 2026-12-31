@@ -55,7 +55,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             boxShadow: "var(--shadow)",
           }}
         >
-          <p style={{ fontSize: 13, lineHeight: 1.55, fontWeight: 550 }}>{msg.text}</p>
+          <p dir="auto" style={{ fontSize: 13, lineHeight: 1.55, fontWeight: 550, overflowWrap: "anywhere", textAlign: "start" }}>{msg.text}</p>
           <p className="mono" style={{ fontSize: 11, opacity: 0.7, marginTop: 6, textAlign: "right" }}>
             {msg.timestamp}
           </p>
@@ -115,7 +115,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
           {msg.keyEntities?.length > 0 && (
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8 }}>
               {msg.keyEntities.map((e, ei) => (
-                <span key={ei} style={{ fontSize: 12, padding: "2px 7px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 8%, transparent)", color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{e}</span>
+                <span key={ei} dir="auto" style={{ minWidth: 0, overflowWrap: "anywhere", fontSize: 12, padding: "2px 7px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 8%, transparent)", color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{e}</span>
               ))}
             </div>
           )}
@@ -125,9 +125,10 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
               {msg.followUps.map((q, qi) => (
                 <button
                   key={qi}
+                  dir="auto"
                   onClick={() => onFollowUp(q)}
                   className="hov"
-                  style={{ display: "block", width: "100%", textAlign: "left", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "var(--font-sans), sans-serif" }}
+                  style={{ display: "block", width: "100%", textAlign: "start", overflowWrap: "anywhere", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "var(--font-sans), sans-serif" }}
                 >
                   → {q}
                 </button>

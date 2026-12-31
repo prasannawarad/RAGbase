@@ -51,6 +51,15 @@ describe("malformed model metadata never breaks a message", () => {
   });
 });
 
+it("questions, answers, entities and follow-ups take the direction of their own text", () => {
+  const html = withMeta('{"key_entities":["نمو"],"follow_up_questions":["لماذا؟"]}');
+  expect(html).toMatch(/<p dir="auto"[^>]*><span>The answer/);
+  expect(html).toMatch(/<span dir="auto"[^>]*>نمو/);
+  expect(html).toMatch(/<button dir="auto"[^>]*>→ لماذا؟/);
+  const question = { role: "user", text: "ما هو النمو؟", timestamp: "" } as ChatMessage;
+  expect(renderToStaticMarkup(createElement(ChatMessageItem, { msg: question, onShowSources() {}, onFollowUp() {} }))).toMatch(/<p dir="auto"[^>]*>ما/);
+});
+
 describe("MessageBoundary", () => {
   it("shows a notice in place of a message that fails to render", () => {
     const boundary = new MessageBoundary({ msg: { role: "user", text: "x", timestamp: "" }, children: "child" });
