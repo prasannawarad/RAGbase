@@ -7,7 +7,7 @@ const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 function getApiKey(): string {
   const key = process.env.GEMINI_API_KEY;
   if (!key?.trim()) {
-    throw new Error("GEMINI_API_KEY is not configured");
+    throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { code: "NOT_CONFIGURED" });
   }
   return key.trim();
 }
@@ -63,7 +63,7 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
     }
     const values = data.embedding?.values;
     if (!values || values.length !== EMBEDDING_DIMS) {
-      throw new Error("Embedding API returned unexpected dimensions");
+      throw fromProvider(EMBEDDING_MODEL, new Error("Embedding API returned unexpected dimensions"), res.status, "UNEXPECTED_DIMENSIONS");
     }
     // Truncated (non-3072) gemini-embedding-001 vectors are not unit length;
     // normalize so L2 distance ranking in pgvector stays meaningful.

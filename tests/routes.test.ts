@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   cacheGet: vi.fn(),
   cacheSet: vi.fn(),
   search: vi.fn(),
+  groq: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ requireUser: m.requireUser }));
@@ -17,6 +18,14 @@ vi.mock("@/lib/gemini", () => ({
   generateText: vi.fn(),
   openGeminiChatTextStream: vi.fn(),
 }));
+vi.mock("@/lib/groq", () => ({
+  groqModelName: () => "groq-x",
+  generateText: m.groq,
+  openGroqChatTextStream: vi.fn(),
+}));
+vi.mock("@/lib/vectorDocsToRetrieval", () => ({
+  vectorDocsToRetrievalResults: async (_db: unknown, docs: { id: string }[]) => docs.map(({ id }) => ({ id })),
+}));
 vi.mock("@/lib/cache", () => ({
   cacheGet: m.cacheGet,
   cacheSet: m.cacheSet,
@@ -26,10 +35,9 @@ vi.mock("@/lib/cache", () => ({
 vi.mock("@/lib/search", () => ({ vectorSearch: m.search, hybridSearchDb: m.search }));
 
 import { GET as health } from "@/app/api/health/route";
-import { POST as embed } from "@/app/api/embed/route";
 import { POST as retrieve } from "@/app/api/retrieve/route";
 import { withRoute } from "@/lib/api/http";
-import { __resetGuardForTests } from "@/lib/apiGuard";
+import { __resetGuardForTests, guardLlmBudget } from "@/lib/apiGuard";
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   new Request(`http://localhost${path}`, { method: "POST", body: JSON.stringify(body), headers });
@@ -60,12 +68,12 @@ const records = () => lines.map((l) => JSON.parse(l));
 describe("request logging", () => {
   it("returns x-request-id and logs one completion line with route, status, duration and user", async () => {
     m.embedTexts.mockResolvedValue([vec]);
-    const res = await embed(post("/api/embed", { texts: ["very private text"] }, { "x-request-id": "trace-abc-123" }));
+    const res = await retrieve(post("/api/retrieve", { query: "very private text" }, { "x-request-id": "trace-abc-123" }));
     expect(res.headers.get("x-request-id")).toBe("trace-abc-123");
     const done = records().filter((r) => r.msg === "request completed");
     expect(done).toHaveLength(1);
     expect(done[0]).toMatchObject({
-      route: "/api/embed", method: "POST", status: 200, userId: "user-1", requestId: "trace-abc-123",
+      route: "/api/retrieve", method: "POST", status: 200, userId: "user-1", requestId: "trace-abc-123",
     });
     expect(typeof done[0].durationMs).toBe("number");
     expect(lines.join()).not.toContain("very private text");
@@ -74,14 +82,14 @@ describe("request logging", () => {
 
   it("logs blocked requests too", async () => {
     m.requireUser.mockResolvedValue({ ok: false, response: Response.json({ error: "no", code: "unauthorized" }, { status: 401 }) });
-    const res = await embed(post("/api/embed", { texts: ["x"] }));
+    const res = await retrieve(post("/api/retrieve", { query: "x" }));
     expect(res.headers.get("x-request-id")).toBeTruthy();
     expect(records().at(-1)).toMatchObject({ status: 401, requestId: res.headers.get("x-request-id") });
   });
 
   it("turns an unexpected throw into the JSON error contract", async () => {
     m.requireUser.mockRejectedValue(new Error('exploded on "a private sentence"'));
-    const res = await embed(post("/api/embed", { texts: ["x"] }));
+    const res = await retrieve(post("/api/retrieve", { query: "x" }));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Internal server error", code: "internal_error" });
     expect(res.headers.get("x-request-id")).toBeTruthy();
@@ -90,26 +98,12 @@ describe("request logging", () => {
 });
 
 describe("mock embedding fallback is loud", () => {
-  it("/api/embed: healthy responses say so", async () => {
-    m.embedTexts.mockResolvedValue([vec]);
-    const body = await (await embed(post("/api/embed", { texts: ["a"] }))).json();
-    expect(body).toMatchObject({ degraded: false, embeddingSource: "gemini" });
-  });
-
-  it("/api/embed: fallback is flagged and warned", async () => {
-    m.embedTexts.mockRejectedValue(new Error("quota"));
-    const res = await embed(post("/api/embed", { texts: ["a"] }));
-    const body = await res.json();
-    expect(res.status).toBe(200);
-    expect(body).toMatchObject({ degraded: true, embeddingSource: "mock-fallback" });
-    expect(body.embeddings[0]).toHaveLength(768);
-    expect(records().some((r) => r.level === "warn" && r.degraded === true)).toBe(true);
-  });
-
   it("/api/retrieve: fallback is flagged, warned and never cached", async () => {
     m.embedTexts.mockRejectedValue(new Error("quota"));
     const res = await retrieve(post("/api/retrieve", { query: "secret question" }));
+    expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ degraded: true, embeddingSource: "mock-fallback", results: [] });
+    expect(m.search.mock.calls[0]![1]).toHaveLength(768); // the search ran, with the mock vector
     expect(m.cacheSet).not.toHaveBeenCalled();
     expect(records().some((r) => r.level === "warn" && r.degraded === true)).toBe(true);
     expect(records().at(-1)).toMatchObject({ msg: "request completed", degraded: true });
@@ -126,6 +120,70 @@ describe("mock embedding fallback is loud", () => {
     const hit = await retrieve(post("/api/retrieve", { query: "q" }));
     expect(hit.headers.get("x-cache")).toBe("HIT");
     expect(await hit.json()).toMatchObject({ degraded: false, embeddingSource: "gemini" });
+  });
+});
+
+describe("/api/retrieve: rewrite and rerank share the daily LLM budget", () => {
+  const docs = Array.from({ length: 6 }, (_, i) => ({ id: `d${i}`, text: `t${i}`, metadata: {} }));
+  const ask = async (options: object, headers?: Record<string, string>) =>
+    (await retrieve(post("/api/retrieve", { query: "q", topK: 2, ...options }, headers))).json();
+  const ids = (body: { results: { id: string }[] }) => body.results.map((x) => x.id);
+  const unitsLeft = async () => {
+    let n = 0;
+    while (!(await guardLlmBudget("user-1"))) n++;
+    return n;
+  };
+
+  beforeEach(() => {
+    vi.stubEnv("DAILY_CHAT_LIMIT", "3");
+    m.embedTexts.mockResolvedValue([vec]);
+    m.search.mockImplementation(async (...args: unknown[]) => docs.slice(0, args.find((a) => typeof a === "number") as number));
+    m.groq.mockImplementation(async (prompt: unknown) =>
+      JSON.stringify(prompt).includes("reranker") ? '{"ranking":[5,4,3,2,1,0]}' : '{"query":"better q"}'
+    );
+  });
+
+  it.each([
+    ["rewrite", { rewrite: true }, 2],
+    ["rerank", { rerank: true }, 2],
+    ["both, one unit per request", { rewrite: true, rerank: true }, 2],
+    ["neither", {}, 3],
+  ])("%s", async (_name, options, left) => {
+    expect(await ask(options)).toMatchObject({ llmBudgetSpent: false });
+    expect(await unitsLeft()).toBe(left);
+  });
+
+  it("does both steps while there is budget", async () => {
+    const body = await ask({ rewrite: true, rerank: true });
+    expect(ids(body)).toEqual(["d5", "d4"]);
+    expect(body.rewrittenQuery).toBe("better q");
+  });
+
+  it("when it is spent: no LLM call, plain search results, an honest flag, nothing cached", async () => {
+    await unitsLeft();
+    const res = await retrieve(post("/api/retrieve", { query: "q", topK: 2, rewrite: true, rerank: true }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(ids(body)).toEqual(["d0", "d1"]);
+    expect(body).toMatchObject({ llmBudgetSpent: true, degraded: false });
+    expect(body).not.toHaveProperty("rewrittenQuery");
+    expect(m.groq).not.toHaveBeenCalled();
+    // Cached under "reranked", the plain order would outlive the budget reset.
+    expect(m.cacheSet.mock.calls.filter((c) => String(c[0]).startsWith("ret:"))).toEqual([]);
+    expect(records().at(-1)).toMatchObject({ msg: "request completed", llmBudgetSpent: true });
+  });
+
+  it("a plain search is unaffected by a spent budget", async () => {
+    await unitsLeft();
+    expect(await ask({})).toMatchObject({ llmBudgetSpent: false });
+  });
+
+  it("a cache hit costs nothing and still has the reranked results", async () => {
+    m.cacheGet.mockResolvedValue({ results: [{ id: "cached" }] });
+    await unitsLeft();
+    const body = await ask({ rerank: true });
+    expect(body).toMatchObject({ results: [{ id: "cached" }], llmBudgetSpent: false });
+    expect(m.groq).not.toHaveBeenCalled();
   });
 });
 

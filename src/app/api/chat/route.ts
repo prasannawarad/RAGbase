@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { generateText as generateGroq, openGroqChatTextStream, groqModelName } from "@/lib/groq";
 import { generateText as generateGemini, openGeminiChatTextStream, GEMINI_TEXT_MODEL } from "@/lib/gemini";
 import { startTrace, flushTraces, tapTextStream } from "@/lib/observability";
-import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
+import { guardLlmBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
 import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
@@ -16,11 +16,6 @@ import { loadSources } from "@/lib/llmSecurity/sources";
 
 const GROQ_MODEL = groqModelName();
 
-/** Per-user daily cap on LLM generations; env-tunable. */
-function dailyLimit(envName: string, fallback: number): number {
-  const n = Number(process.env[envName]);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-}
 const GEMINI_MODEL = GEMINI_TEXT_MODEL;
 
 const providerOf = (model: string) => (model === GEMINI_MODEL ? "gemini" : "groq");
@@ -72,7 +67,7 @@ async function chat(req: Request) {
   setLogUser(auth.user.id);
   const perUser =
     (await guardUser(auth.user.id, { name: "chat", limit: 20 })) ??
-    (await guardDailyBudget(auth.user.id, "chat", dailyLimit("DAILY_CHAT_LIMIT", 300)));
+    (await guardLlmBudget(auth.user.id));
   if (perUser) return perUser;
   const parsed = await parseBody(req, chatSchema);
   if (!parsed.ok) return parsed.response;

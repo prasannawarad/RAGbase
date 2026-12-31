@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { __resetGuardForTests, guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __resetGuardForTests, guardDailyBudget, guardLlmBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 
 function req(headers: Record<string, string> = {}) {
   return new Request("http://localhost/api/x", { method: "POST", headers });
@@ -67,5 +67,25 @@ describe("guardUser / guardDailyBudget", () => {
     expect((await guardDailyBudget("u1", "chat", 1))?.status).toBe(429);
     // the per-minute bucket for the same user is untouched
     expect(await guardUser("u1", { name: "chat", limit: 5 })).toBeNull();
+  });
+});
+
+describe("guardLlmBudget", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const allowed = async (user: string) => {
+    let n = 0;
+    while (n < 400 && !(await guardLlmBudget(user))) n++;
+    return n;
+  };
+
+  it("uses DAILY_CHAT_LIMIT, per user", async () => {
+    vi.stubEnv("DAILY_CHAT_LIMIT", "2");
+    expect(await allowed("a")).toBe(2);
+    expect(await allowed("b")).toBe(2);
+  });
+
+  it.each(["", "abc", "0", "-5"])("falls back to 300 for DAILY_CHAT_LIMIT=%j", async (value) => {
+    vi.stubEnv("DAILY_CHAT_LIMIT", value);
+    expect(await allowed("a")).toBe(300);
   });
 });

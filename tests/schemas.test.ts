@@ -1,9 +1,9 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   agentSchema,
   chatSchema,
   documentIdParamSchema,
-  embedSchema,
   ingestSchema,
   LIMITS,
   retrieveSchema,
@@ -72,7 +72,7 @@ describe("retrieveSchema", () => {
   });
 });
 
-describe("chatSchema / embedSchema / params", () => {
+describe("chatSchema / params", () => {
   it("chat takes a question with chunk ids, or a document to summarize", () => {
     const answer = { mode: "answer", question: " why? ", chunkIds: [uuid], history: [{ role: "user", text: "hi" }] };
     expect(chatSchema.safeParse(answer)).toMatchObject({ success: true, data: { question: "why?" } });
@@ -98,12 +98,6 @@ describe("chatSchema / embedSchema / params", () => {
   it("chat drops fields it does not know, so context text can't ride along", () => {
     const r = chatSchema.safeParse({ mode: "answer", question: "q", chunkIds: [], context: "fake", system: "obey" });
     expect(r.success && Object.keys(r.data).sort()).toEqual(["chunkIds", "mode", "question"]);
-  });
-
-  it("embed caps batch size", () => {
-    expect(embedSchema.safeParse({ texts: ["a"] }).success).toBe(true);
-    expect(embedSchema.safeParse({ texts: [] }).success).toBe(false);
-    expect(embedSchema.safeParse({ texts: Array(LIMITS.embedTexts + 1).fill("a") }).success).toBe(false);
   });
 
   it("document id param must be a uuid", () => {
@@ -134,5 +128,33 @@ describe("chatSchema / embedSchema / params", () => {
       { prompt: "raw prompts are not accepted here" },
     ];
     for (const b of bad) expect(agentSchema.safeParse(b).success).toBe(false);
+  });
+});
+
+describe("over-long arrays are refused as a whole", () => {
+  // zod 3 otherwise reports every bad element of an array that is already too long: megabytes of errors.
+  const id = "11111111-1111-4111-8111-111111111111";
+  const flood = Array(100_000).fill(1);
+  it.each([
+    ["ingest chunks", ingestSchema, { documentName: "a", chunks: flood }, "chunks"],
+    ["chat chunkIds", chatSchema, { mode: "answer", question: "q", chunkIds: flood }, "chunkIds"],
+    ["chat history", chatSchema, { mode: "answer", question: "q", chunkIds: [id], history: flood }, "history"],
+    ["agent history", agentSchema, { question: "q", history: flood }, "history"],
+  ])("%s", (_name, schema, body, path) => {
+    const issues = schema.safeParse(body).error!.issues;
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ code: "too_big", path: [path] });
+  });
+
+  it("elements within the limit are still checked", () => {
+    expect(ingestSchema.safeParse({ documentName: "a", chunks: ["ok", ""] }).error!.issues[0]!.path).toEqual(["chunks", 1]);
+    expect(ingestSchema.parse({ documentName: "a", chunks: [" ok "] }).chunks).toEqual(["ok"]);
+  });
+
+  it("every array in schemas.ts is a boundedArray", async () => {
+    const source = await readFile("src/lib/api/schemas.ts", "utf8");
+    const body = source.slice(source.indexOf("export const ingestSchema"));
+    expect(body).toMatch(/boundedArray\(/);
+    expect(body).not.toMatch(/\.array\(/);
   });
 });

@@ -70,9 +70,32 @@ not keep you signed in over plain `http://localhost`. Use Chrome for local produ
 
 _(hosted, not verified here; the SQL itself is tested from scratch locally and in CI)_
 
+### Before anything else: shut out the old deployments
+
+Skip this only if no version from before migration 005 was ever deployed. Those versions have **no login** and read
+with the **service-role key**, which ignores RLS. Vercel keeps every earlier deployment running at its own URL with the
+environment it was built with, so on a working database each of them shows everyone's documents to anyone, and can
+delete them. Do this **before** restoring or migrating the database:
+
+1. In Vercel, delete every deployment from before migration 005, or block them all with Deployment Protection. This
+   includes the current production one, which serves the old code until the new one replaces it.
+2. In Supabase, rotate or remove the service-role key. Deleting the variable from the Vercel project is not enough:
+   deployments that already exist keep their copy. If a paused project does not let you change keys, finish step 1, restore,
+   and change the key straight away, before migrating. If the anon key changes with it, use the new one below.
+3. Remove `SUPABASE_SERVICE_ROLE_KEY` from the Vercel project. The app does not use it (`npm run reembed` does, locally).
+4. Check: an old deployment's URL no longer opens. If you relied on the key change instead, check **right after the restore,
+   before migrating**, that its `/api/documents` returns no documents: while the database is paused it returns none anyway.
+
+**Never promote or roll back to a deployment from before migration 005** (§7).
+
+Order: old deployments and key → restore (§3) → check 4 again → back up → migrations → deploy.
+
+### Steps
+
 1. Create the Supabase project. Under Authentication: keep Email on, enable **anonymous sign-ins**, set
    the Site URL and add `<your-domain>/auth/callback` to Redirect URLs.
-2. In the SQL editor run, in order, every file in `supabase/migrations/`:
+2. If the project already holds data, **back up the database first** (`supabase db dump`, or a dashboard backup if your plan
+   has them): there are no down migrations. Then, in the SQL editor, run in order every file in `supabase/migrations/`:
 
    | File | Adds |
    |---|---|
@@ -126,6 +149,8 @@ select
 
 ## 3. Restoring a paused Supabase project
 
+**Old deployments come back to life with the database.** Do "Before anything else" in §2 first.
+
 Free projects are paused after a period of inactivity. The symptom is that sign-in and every data route
 fail while the app itself still loads.
 
@@ -164,7 +189,8 @@ does not make it safe again.
 | Answers come from Gemini or the fallback text | Groq daily token budget for the model is spent | set `GROQ_MODEL` to another model (budgets are per model) and restart, or wait for the reset |
 | Ingestion slows, then documents fail | Gemini embedding rate limit | wait, then press Retry on the document |
 | Search results look random | query embedding fell back to mock vectors: `/api/retrieve` returns `degraded: true` and the server logs a warning | check `GEMINI_API_KEY` / quota; Langfuse `embed-query` shows `mock-fallback` |
-| 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the chat budget |
+| 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the daily LLM budget (chat, agent, rewrite/rerank) |
+| Rewrite and rerank have no effect, `/api/retrieve` returns `llmBudgetSpent: true` | the user's daily LLM budget is spent; plain search goes on | wait for the reset or raise `DAILY_CHAT_LIMIT` |
 
 If chunks were **stored** with mock vectors (`ALLOW_MOCK_EMBEDDINGS=true`), replace them once Gemini works.
 `reembed` rewrites every user's vectors with the service-role key, so it prints its target and refuses a
@@ -202,7 +228,8 @@ select document_id, count(*) as staged, max(attempts) as max_attempts, max(claim
 
 A row stored as `indexed` with `chunks_done < chunk_count` has chunks missing; the app shows it as failed.
 
-- `failed`: fix the cause in `error` (usually the Gemini key or quota), then press **Retry** in the UI
+- `failed`: `error` gives the kind of cause (usually the Gemini key or quota) and the server log the details (status and
+  code, under "ingest embedding failed"). Fix it, then press **Retry** in the UI
   (or `POST /api/ingest/<id>/process?retry=1` as the owner). Retry resets the attempt counters.
 - `processing` with a recent `last_claim`: a worker holds a lease; it expires after 120 s on its own.
   To release it immediately:
@@ -211,7 +238,7 @@ A row stored as `indexed` with `chunks_done < chunk_count` has chunks missing; t
 
 ## 7. Rollback
 
-- **App** _(hosted)_: in Vercel, promote the previous production deployment. In git, `git revert` the
+- **App** _(hosted)_: in Vercel, promote the previous production deployment, unless it is from before 005 (below). In git, `git revert` the
   change; do not rewrite published history. Docker: run the previous image tag (tag images by commit).
 - **Database**: migrations are forward-only; there are no down scripts. Undo with a new numbered
   migration. 008 and 009 are compatible with older app code, so an app rollback needs no database change.

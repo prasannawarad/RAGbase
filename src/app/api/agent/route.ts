@@ -7,7 +7,7 @@ import { hybridSearchDb, vectorSearch } from "@/lib/search";
 import { vectorDocsToRetrievalResults } from "@/lib/vectorDocsToRetrieval";
 import { embedQueryCached } from "@/lib/embedCache";
 import { startTrace, flushTraces } from "@/lib/observability";
-import { guardDailyBudget, guardRequest, guardUser } from "@/lib/apiGuard";
+import { guardLlmBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { requireUser } from "@/lib/auth";
 import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
@@ -33,11 +33,6 @@ export const runtime = "nodejs";
 const providerOf = (model: string) =>
   model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
 
-function dailyLimit(envName: string, fallback: number): number {
-  const n = Number(process.env[envName]);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-}
-
 async function agent(req: Request) {
   const blocked = await guardRequest(req, { name: "agent", limit: 10 });
   if (blocked) return blocked;
@@ -47,7 +42,7 @@ async function agent(req: Request) {
   setLogUser(user.id);
   const perUser =
     (await guardUser(user.id, { name: "agent", limit: 10 })) ??
-    (await guardDailyBudget(user.id, "chat", dailyLimit("DAILY_CHAT_LIMIT", 300)));
+    (await guardLlmBudget(user.id));
   if (perUser) return perUser;
   const parsed = await parseBody(req, agentSchema);
   if (!parsed.ok) return parsed.response;

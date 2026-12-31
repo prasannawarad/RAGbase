@@ -200,8 +200,11 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 ### D3.2 Rate-limit algorithm and layers
 - **Options:** fixed window · sliding window · token bucket; IP only vs IP + user
 - **Chosen:** sliding window (`@upstash/ratelimit`, atomic Lua script), at **two layers** — per IP before
-  auth, per user after auth — plus a **per-user daily budget** on `chat` (default 300, `DAILY_CHAT_LIMIT`)
-  and `ingest` (100).
+  auth, per user after auth — plus **per-user daily budgets**: one for LLM use (default 300,
+  `DAILY_CHAT_LIMIT`) and one for `ingest` (100).
+- **What the LLM budget counts:** each chat request, each agent request, and each search that asks for rewrite and/or
+  rerank (one unit, and none on a cache hit). Chat and agent answer 429 once it is spent. Search still works without an LLM,
+  so it skips both steps, returns `llmBudgetSpent: true` and does not cache the result.
 - **Why:** a fixed window lets a client burst 2× the limit at a window boundary; sliding doesn't. IP-only
   limits fail both ways (rotating IPs evades them; a shared office IP punishes innocent users), so the user
   layer is the real control. The daily budget protects the shared free-tier LLM quota, which is the actual
@@ -312,7 +315,8 @@ sequenceDiagram
 
 ### D4.4 Status model and failure policy
 - **Chosen:** `queued → processing → indexed | failed`, plus `chunks_done`, `error`. An embedding error releases the claim and
-  the caller retries; after **3 attempts per chunk** the document becomes `failed` with the message, staged text is kept, and
+  the caller retries; after **3 attempts per chunk** the document becomes `failed` with a plain reason
+  (`src/lib/ingestErrors.ts`; the provider's own text is never stored), staged text is kept, and
   the UI offers **Retry** (resets attempts).
 - **Why:** quota errors are usually transient (retry), but an infinite retry loop burns the day's quota — so failure is bounded
   and visible. Partially indexed documents are searchable while processing; the document list shows `embedding 12/40…`.
@@ -509,7 +513,7 @@ Local Supabase, real embeddings, top 5, hybrid search, answers from `openai/gpt-
 
 ### D6.6 Degraded retrieval
 - **Options:** fail with 503 · keep the mock fallback silently · keep it and label it
-- **Chosen:** label it. `/api/retrieve` and `/api/embed` return `degraded` and `embeddingSource`, a warning is logged,
+- **Chosen:** label it. `/api/retrieve` returns `degraded` and `embeddingSource`, a warning is logged,
   the UI shows a notice, and the result is never cached. `/api/agent` never uses mock vectors.
 - **Why:** keeps the fallback chain while making an outage visible.
 - **Override:** _______________________
@@ -686,24 +690,28 @@ limit what it can do when it does. The hard boundary is elsewhere: no LLM call i
   URL directly followed by Japanese text or an em dash and more words, `arr![0](y)` outside code, and **any
   unlisted URL inside a code sample**.
 - If a source links to `https://socket.io`, then "Socket.io/Redis" in an answer loses "/Redis". A space can appear
-  after a path such as `Next.js/React` before a bracket or quote. When sources spell one address differently, the
-  first spelling is sent.
+  after a path such as `Next.js/React` before a bracket or quote. When sources spell one address differently and
+  the model uses none of their spellings, the first one is sent.
 - Look-alike prompt markers with a full-width `＜` are not defused; they cannot guess the random code.
 - Traces: about 4 in 10 rows of exactly two 5-digit numbers are redacted as a phone number, and 1 MB of unusual digit
   runs takes about 2 s to redact (prompts are far smaller).
 
 ## 7. Applying the migrations to your hosted Supabase project (your steps)
 
-Do these in order. Applying the code before the SQL will break ingest and search.
+**First** do `docs/RUNBOOK.md` §2 "Before anything else": old deployments must be gone and the service-role key replaced
+before the database is restored or migrated. Then do these in order. Applying the code before the SQL will break ingest and
+search.
 
 1. **Back up / decide on existing data.** Existing rows have no owner and become invisible after 005.
-   Either keep them (backfill, step 4) or discard them (`delete from public.documents where user_id is null;`).
+   Take a backup, then choose: keep them (backfill) or discard them. Both happen in step 4, because 005 creates the column.
 2. **Dashboard → Authentication:** keep Email enabled; turn on **Allow anonymous sign-ins**; set the
    Site URL to your deployed domain (and add `http://localhost:3000/auth/callback` and
    `<your-domain>/auth/callback` to Redirect URLs). For fast local testing you can disable "Confirm email".
 3. **SQL editor:** run `005_auth_tenancy.sql`.
-4. **Sign up once** in the app, copy your user id (Authentication → Users), run the two `update … set user_id`
-   statements from the BACKFILL section of 005, then **run 005 again** so `NOT NULL` is applied.
+4. **Create your user** in the dashboard (Authentication → Users → Add user; the new app is not deployed yet and the
+   old one has no sign-up), copy its id, run the two `update … set user_id`
+   statements from the BACKFILL section of 005 (or, to discard the old rows instead,
+   `delete from public.documents where user_id is null;`), then **run 005 again** so `NOT NULL` is applied.
 5. **SQL editor:** run `006_search_indexes.sql`.
 6. **`.env.local`:** `NEXT_PUBLIC_SUPABASE_ANON_KEY` is now **required** (it was optional before). For
    `npm run eval`, also set `EVAL_EMAIL` / `EVAL_PASSWORD` for an account that owns the documents the

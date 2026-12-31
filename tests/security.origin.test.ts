@@ -11,6 +11,7 @@ beforeEach(() => {
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("VERCEL_URL", "ragbase-abc.vercel.app");
   vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "");
+  vi.stubEnv("VERCEL_BRANCH_URL", "ragbase-git-feat-x.vercel.app");
   vi.stubEnv("ALLOWED_ORIGINS", "https://app.example/, bare.example, http://box.local:3000");
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -21,11 +22,14 @@ describe("guardRequest: exact origin match", () => {
     "https://bare.example",
     "http://box.local:3000",
     "https://ragbase-abc.vercel.app",
+    "https://ragbase-git-feat-x.vercel.app", // the branch address a preview is shared under
   ])("allows %s", async (origin) => {
     expect(await status({ origin })).toBe(200);
   });
 
   it.each([
+    "https://ragbase-git-other.vercel.app", // another branch
+    "http://ragbase-git-feat-x.vercel.app",
     "http://app.example", // scheme
     "https://app.example:8443", // port
     "https://sub.app.example", // subdomain

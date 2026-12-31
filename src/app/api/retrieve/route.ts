@@ -14,7 +14,7 @@ import { requireUser } from "@/lib/auth";
 import { startTrace, flushTraces } from "@/lib/observability";
 import { rewriteQuery } from "@/lib/queryRewrite";
 import { rerankDocs, rerankCandidateCount } from "@/lib/rerank";
-import { guardRequest, guardUser } from "@/lib/apiGuard";
+import { guardLlmBudget, guardRequest, guardUser } from "@/lib/apiGuard";
 import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
 import { addLogFields, logger, setLogUser } from "@/lib/logger";
@@ -35,8 +35,8 @@ async function retrieve(req: Request) {
   const { query } = parsed.data;
   const topK = parsed.data.topK ?? 5;
   const useHybrid = parsed.data.useHybrid ?? false;
-  const useRerank = parsed.data.rerank ?? false;
-  const useRewrite = parsed.data.rewrite ?? false;
+  let useRerank = parsed.data.rerank ?? false;
+  let useRewrite = parsed.data.rewrite ?? false;
   const filterDocumentId = parsed.data.filterDocumentId ?? null;
 
   // Cache lookup comes before tracing/embedding/LLM work: a hit costs two Redis reads.
@@ -52,14 +52,20 @@ async function retrieve(req: Request) {
   if (!fresh) {
     const hit = await cacheGet<CachedRetrieval>(cacheKey);
     if (hit) {
-      addLogFields({ cache: "HIT", degraded: false });
+      addLogFields({ cache: "HIT", degraded: false, llmBudgetSpent: false });
       // Degraded results are never cached, so anything from the cache used real embeddings.
       return NextResponse.json(
-        { ...hit, degraded: false, embeddingSource: "gemini" },
+        { ...hit, degraded: false, embeddingSource: "gemini", llmBudgetSpent: false },
         { headers: { "X-Cache": "HIT" } }
       );
     }
   }
+
+  // Rewrite and rerank call the LLM, so together they cost one unit of the daily budget chat and agent
+  // share. Once it is spent the search still runs, without them, and the response says so.
+  const llmBudgetSpent = (useRerank || useRewrite) && (await guardLlmBudget(user.id)) !== null;
+  if (llmBudgetSpent) useRerank = useRewrite = false;
+  addLogFields({ llmBudgetSpent });
 
   const trace = startTrace("retrieve", {
     input: { query, topK, useHybrid, rerank: useRerank, rewrite: useRewrite, filterDocumentId },
@@ -148,13 +154,14 @@ async function retrieve(req: Request) {
       ...(useRewrite && searchQuery !== query ? { rewrittenQuery: searchQuery } : {}),
     };
     // Never cache a response built from the mock-embedding fallback: it is near-random and
-    // would stay wrong for the whole TTL after Gemini recovers.
-    if (embeddingSource !== "mock-fallback") {
+    // would stay wrong for the whole TTL after Gemini recovers. Nor one that skipped the rewrite or
+    // rerank its cache key promises.
+    if (embeddingSource !== "mock-fallback" && !llmBudgetSpent) {
       await cacheSet(cacheKey, payload, RETRIEVAL_TTL_SECONDS);
     }
     addLogFields({ cache: fresh ? "BYPASS" : "MISS", resultCount: results.length });
     return NextResponse.json(
-      { ...payload, degraded, embeddingSource: source },
+      { ...payload, degraded, embeddingSource: source, llmBudgetSpent },
       { headers: { "X-Cache": fresh ? "BYPASS" : "MISS" } }
     );
   } catch (e) {

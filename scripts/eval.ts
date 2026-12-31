@@ -193,7 +193,11 @@ async function retrieve(item: DatasetItem, config: EvalConfig): Promise<{ result
     rewrite: config.rewrite,
     filterDocumentId: item.filterDocumentId,
   });
-  const json = (await res.json()) as { results: RetrievalResult[]; rewrittenQuery?: string };
+  const json = (await res.json()) as { results: RetrievalResult[]; rewrittenQuery?: string; llmBudgetSpent?: boolean };
+  // Without this, "+rerank" and "+rewrite" would silently be scored as plain search.
+  if (json.llmBudgetSpent) {
+    throw new Error("the daily LLM budget is spent, so rewrite/rerank was skipped (raise DAILY_CHAT_LIMIT on the server)");
+  }
   return { results: json.results, rewrittenQuery: json.rewrittenQuery, ms: Date.now() - startedAt };
 }
 

@@ -364,6 +364,28 @@ describe("addresses in an answer", () => {
     expect(links(text)).toBe(expected);
   });
 
+  describe("two sources spell the same address differently", () => {
+    const strange = ["a.example/my\u2011page?a=1&amp;b=\uff12", "https://a.example/my\u2011page/"];
+    const usual = ["https://a.example/my-page?a=1&b=2", "https://a.example/my-page"];
+
+    it.each([
+      ["the strange one first", [...strange, ...usual]],
+      ["the usual one first", [...usual, ...strange]],
+    ])("the model's own choice stays: %s", (_name, texts) => {
+      const remove = linkRemover(texts);
+      for (const url of ["https://a.example/my-page?a=1&b=2", "https://a.example/my-page", "https://a.example/my\u2011page/"]) {
+        expect(remove(`See ${url} or [here](${url}).`)).toBe(`See ${url} or [here](${url}).`);
+      }
+    });
+
+    it("a spelling no source has is still replaced, and hidden characters are still removed", () => {
+      const remove = linkRemover(["https://a.example/my\u2011page", "https://a.example/my-page"]);
+      expect(remove("https://a.example/my\u2013page x")).toBe("https://a.example/my\u2011page x");
+      expect(remove("https://a.example/my-\u200bpage\u{e0073} x")).toBe("https://a.example/my-page x");
+      expect(remove("https://A.example/my-page x")).toBe("https://a.example/my\u2011page x");
+    });
+  });
+
   it("N2: invisible characters elsewhere stay: joined emoji, Persian, soft hyphens", () => {
     const text = "\u{1f468}\u200d\u{1f469}\u200d\u{1f467} \u{1f3f4}\u{e0067}\u{e0062}\u{e007f} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 co\u00adop";
     expect(links(text)).toBe(text);

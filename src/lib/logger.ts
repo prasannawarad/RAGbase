@@ -132,7 +132,7 @@ export type SerializedError = {
  * LLM and embedding providers can echo the prompt or document back in an error message, in any
  * wording, so their free text is never logged. Errors are marked where the provider is called;
  * a marked error serializes to the allowlisted fields below and nothing else. The message stays
- * on the object, because ingest status and the eval harness's retry hints read it.
+ * on the object, because the eval harness's retry hints read it. Users get ingestErrors.ts instead.
  */
 const PROVIDER = Symbol.for("ragbase.providerError");
 
@@ -193,7 +193,7 @@ function unreachableReason(error: unknown): string | undefined {
 
 /**
  * Build the error to throw for a failed database call. The message still reaches callers that
- * show it (ingest status, `devDetails`); only the log view is restricted.
+ * show it (`devDetails`); only the log view is restricted.
  */
 export function databaseError(operation: string, cause: { code?: string; message?: string } | null, message: string): Error {
   const error = new Error(message, { cause });

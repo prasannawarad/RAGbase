@@ -45,11 +45,14 @@ function canonical(url: string): string {
   const host = bare.match(/^[^/?#]*/)![0];
   return (host.toLowerCase() + bare.slice(host.length)).replace(/\/$/, "");
 }
+/** As written, minus hidden characters, the scheme and the sentence's punctuation. */
+const written = (url: string) => splitTrailing(visible(url))[0].replace(SCHEME, "");
 const hostOf = (url: string) => canonical(url).match(/^[^/?#]*/)![0];
 
 export type AllowedUrls = {
   /**
-   * The address as the texts spell it, with the scheme of `url`; null when they don't have it. Sending this
+   * The address as the texts spell it, with the scheme of `url`; null when they don't have it. When they spell
+   * it in several ways, the one `url` uses wins if it is among them, otherwise the first. Sending this
    * instead of the model's own spelling leaves no room for data in letter case, hyphens or hidden characters.
    */
   spelling(url: string): string | null;
@@ -63,17 +66,21 @@ export type AllowedUrls = {
 /** Every address in `texts` (the sources, and the question: a user may ask about a URL). */
 export function urlsIn(texts: Iterable<string>): AllowedUrls {
   const urls = new Map<string, string>();
+  const spellings = new Set<string>();
   const hosts = new Set<string>();
   const found = new RegExp(`(?:https?|ftp|wss?|file)://${URL_CHAR}+|(?<![\\p{L}\\p{N}.:_@-])(?:[\\p{L}\\p{N}_-]{1,63}\\.){1,8}\\p{L}{2,24}(?::\\d{1,5})?(?:[/?#]${URL_CHAR}*)?`, "giu");
   for (const text of texts) {
     for (const [url] of text.matchAll(found)) {
       const key = canonical(url);
-      if (!urls.has(key)) urls.set(key, splitTrailing(visible(url))[0].replace(SCHEME, ""));
+      const spelled = written(url);
+      spellings.add(spelled);
+      if (!urls.has(key)) urls.set(key, spelled);
       if (/^(?:[a-z]+:\/\/|www\.)/i.test(url)) hosts.add(hostOf(url));
     }
   }
   const spelling = (url: string) => {
-    const known = urls.get(canonical(url));
+    const own = written(url);
+    const known = spellings.has(own) ? own : urls.get(canonical(url));
     return known === undefined ? null : (visible(url).match(SCHEME)?.[0].toLowerCase() ?? "") + known;
   };
   return { spelling, knowsHost: (host) => hosts.has(hostOf(host)) };

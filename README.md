@@ -113,7 +113,7 @@ Each decision, its alternatives and the known limitations are in [`docs/ARCHITEC
 ```text
 src/
 ├── app/
-│   ├── api/            ← chat, agent, retrieve, embed, ingest, documents, health
+│   ├── api/            ← chat, agent, retrieve, ingest, documents, health
 │   ├── login/          ← email/password + guest sign-in
 │   ├── auth/           ← email-confirm callback, sign-out
 │   ├── fonts/
@@ -210,7 +210,8 @@ Retrieval quality, answer quality and resistance to prompt injection are measure
 
 ## 🚀 Deployment (Vercel)
 
-1. Apply any new migrations to the Supabase project first
+1. Upgrading a project that ran a version without login? Do [RUNBOOK §2](docs/RUNBOOK.md) "Before anything else" first.
+   Then apply any new migrations to the Supabase project
 2. Push to GitHub and import the repo at [vercel.com](https://vercel.com)
 3. Add the environment variables in project settings
 4. Deploy

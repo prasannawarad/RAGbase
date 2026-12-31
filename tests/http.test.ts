@@ -31,6 +31,19 @@ describe("parseBody", () => {
     }
   });
 
+  it("reports at most 10 issues", async () => {
+    const schema = z.object({ list: z.array(z.string()) });
+    const r = validate(schema, { list: Array(5000).fill(1) });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect((await r.response.json()).issues).toHaveLength(10);
+  });
+
+  it("does not echo a huge value back in the reply", async () => {
+    const r = validate(z.object({ role: z.enum(["user", "assistant"]) }), { role: "x".repeat(250_000) });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect((await r.response.text()).length).toBeLessThan(1_000);
+  });
+
   it("returns 400 validation_failed with issues on schema mismatch", async () => {
     const r = await parseBody(post('{"n":"x"}'), schema);
     expect(r.ok).toBe(false);

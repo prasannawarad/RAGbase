@@ -24,7 +24,7 @@ import { __resetRateLimitForTests, rateLimit } from "@/lib/rateLimit";
  *
  * Allowed origins (scheme + host + port must all match):
  *  - localhost / 127.0.0.1 on any port when NODE_ENV !== "production"
- *  - the deployment's own host over https (Vercel `VERCEL_URL`, `VERCEL_PROJECT_PRODUCTION_URL`)
+ *  - the deployment's own host over https (Vercel `VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_PROJECT_PRODUCTION_URL`)
  *  - the optional `ALLOWED_ORIGINS` env (comma-separated, e.g. "https://ragbase.example.com"; an entry
  *    without a scheme means https)
  *
@@ -45,6 +45,7 @@ function originOf(value: string): string | null {
 function allowedOrigins(): Set<string> {
   const entries = [
     process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
     ...(process.env.ALLOWED_ORIGINS ?? "").split(","),
   ];
@@ -144,6 +145,12 @@ const DAY_MS = 24 * 3600 * 1000;
 /** Per-user daily budget for an expensive action (protects shared free-tier LLM quota). */
 export function guardDailyBudget(userId: string, name: string, perDay: number): Promise<NextResponse | null> {
   return guardUser(userId, { name: `${name}-daily`, limit: perDay, windowMs: DAY_MS });
+}
+
+/** The one per-user daily budget for LLM use, shared by every route that calls a model (DAILY_CHAT_LIMIT). */
+export function guardLlmBudget(userId: string): Promise<NextResponse | null> {
+  const limit = Number(process.env.DAILY_CHAT_LIMIT);
+  return guardDailyBudget(userId, "chat", Number.isFinite(limit) && limit > 0 ? limit : 300);
 }
 
 function tooMany(retryAfter: number): NextResponse {

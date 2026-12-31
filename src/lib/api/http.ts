@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { ZodType } from "zod";
+import type { ZodType, ZodTypeDef } from "zod";
 import { LIMITS } from "@/lib/api/schemas";
 import { reportError } from "@/lib/errorReporting";
 import { logCompletion, logger, resolveRequestId, runWithRequestContext, type RequestContext } from "@/lib/logger";
@@ -47,7 +47,7 @@ export type ParseResult<T> = { ok: true; data: T } | { ok: false; response: Next
  */
 export async function parseBody<T>(
   req: Request,
-  schema: ZodType<T>,
+  schema: ZodType<T, ZodTypeDef, unknown>,
   maxBytes: number = LIMITS.bodyBytesDefault
 ): Promise<ParseResult<T>> {
   const declared = Number(req.headers.get("content-length"));
@@ -75,13 +75,18 @@ export async function parseBody<T>(
   return validate(schema, json);
 }
 
+/** Enough to fix a request by; without a cap the reply grows with the number of mistakes in the body. */
+const MAX_ISSUES = 10;
+/** Zod quotes the rejected value in some messages (enums), so a long one would be echoed back. */
+const MAX_MESSAGE_CHARS = 200;
+
 /** Validate an already-parsed value (e.g. route params). */
-export function validate<T>(schema: ZodType<T>, value: unknown): ParseResult<T> {
+export function validate<T>(schema: ZodType<T, ZodTypeDef, unknown>, value: unknown): ParseResult<T> {
   const parsed = schema.safeParse(value);
   if (parsed.success) return { ok: true, data: parsed.data };
-  const issues = parsed.error.issues.map((i) => ({
+  const issues = parsed.error.issues.slice(0, MAX_ISSUES).map((i) => ({
     path: i.path.join("."),
-    message: i.message,
+    message: i.message.slice(0, MAX_MESSAGE_CHARS),
   }));
   const first = issues[0];
   const message = first?.path ? `Invalid "${first.path}": ${first.message}` : "Invalid request";

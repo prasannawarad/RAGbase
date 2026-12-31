@@ -48,7 +48,7 @@ Copy `.env.example` to `.env.local`; it documents each one.
 | `LANGFUSE_SECRET_KEY` / `_PUBLIC_KEY` / `_BASEURL` | Optional tracing |
 | `LANGFUSE_RAW_CONTENT` | `true` turns off trace redaction |
 | `SENTRY_DSN` / `LOG_LEVEL` | Optional error reporting (server only) and log threshold |
-| `DAILY_CHAT_LIMIT` | Per-user daily chat + agent cap (default 300) |
+| `DAILY_CHAT_LIMIT` | Per-user daily LLM budget: chat, agent, and searches with rewrite/rerank (default 300) |
 | `ALLOW_MOCK_EMBEDDINGS` | `true` allows mock vectors at ingest (offline demos; default off) |
 | `EVAL_EMAIL` / `EVAL_PASSWORD` | Account the eval scripts sign in as |
 
@@ -60,7 +60,7 @@ Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `
 
 **Ingest** (resumable): `POST /api/ingest` dedups by content hash, stores chunk text in `ingest_chunks` (202) → the client calls `POST /api/ingest/:id/process` until done; each call claims a leased batch, embeds (768 dims, L2-normalized) and upserts into `chunks`. `src/lib/ingestWorker.ts`: `indexed` only when all chunks are stored; 3 failed attempts per chunk, or staging that died (2 min), → `failed` with Retry. Retry rebuilds missing chunks from `documents.raw_text`, so `joinChunks`' blank-line separator and the chunker's "no blank line inside a chunk" belong together.
 
-**Retrieve:** `POST /api/retrieve` → embed query → RPC `match_chunks` (HNSW, L2) or `hybrid_search_chunks` (HNSW ∪ full-text, RRF k=60; `ts_rank_cd` is returned as `bm25Score`). Optional `rewrite`, `rerank`, `filterDocumentId`; rewrite and rerank fail open. Response carries `degraded` / `embeddingSource`.
+**Retrieve:** `POST /api/retrieve` → embed query → RPC `match_chunks` (HNSW, L2) or `hybrid_search_chunks` (HNSW ∪ full-text, RRF k=60; `ts_rank_cd` is returned as `bm25Score`). Optional `rewrite`, `rerank`, `filterDocumentId`; rewrite and rerank fail open. A search using either costs one unit of the daily LLM budget (a cache hit costs none); once spent, both are skipped, results still come back with `llmBudgetSpent: true`, uncached. Response also carries `degraded` / `embeddingSource`.
 
 **Generate:** `POST /api/chat` `{ mode: "answer", question, chunkIds, history? }` or `{ mode: "summary", documentId }`. The server loads the text under RLS and writes the prompt. Chain: `groq stream → gemini stream → groq text → gemini text → fixed fallback text`. Streams `text/plain` with `X-Chat-Stream: 1`, else JSON `{ mode: "text" | "summary" }`. A mid-stream failure breaks the response; the UI keeps the text and marks it interrupted.
 
@@ -68,7 +68,7 @@ Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `
 
 **Documents:** `GET /api/documents?limit&cursor&status=unfinished` (keyset pages, previews, totals on the first page), `GET /api/documents/:id` (full text), `.../:id/chunks`. `DELETE` one or all.
 
-**Every API route** is exported through `withRoute` (request id, completion log). Data routes: `await guardRequest` (origin + IP limit) → `requireUser` → `setLogUser` → per-user limits → `parseBody(req, schema)` (`src/lib/api/schemas.ts`) → user-scoped Supabase client. GET document routes have no rate limit; DELETE has the IP limit only. Errors are `{ error, code }` via `apiError()`. `GET /api/health` (`?deep=1` checks the database) is unauthenticated.
+**Every API route** that calls an LLM must go through `guardLlmBudget`. Every route is exported through `withRoute` (request id, completion log). Data routes: `await guardRequest` (origin + IP limit) → `requireUser` → `setLogUser` → per-user limits → `parseBody(req, schema)` (`src/lib/api/schemas.ts`) → user-scoped Supabase client. GET document routes have no rate limit; DELETE has the IP limit only. Errors are `{ error, code }` via `apiError()`. `GET /api/health` (`?deep=1` checks the database) is unauthenticated.
 
 **Auth:** Supabase cookie sessions (email/password or guest) or `Authorization: Bearer` for CLI. `src/middleware.ts` refreshes the session, redirects signed-out page loads to `/login` (never `/api/*`) and sets the nonce CSP. An unreachable auth server means "unknown", not signed out: app shell, API 503, cookies kept.
 
@@ -87,7 +87,7 @@ Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `
 - **PostgREST cuts responses at 1,000 rows without an error**; page such queries (see `listChunks`).
 - Every middleware return goes through `finish()`, or refreshed session cookies are lost. Server Supabase clients use `trackRefresh()`, the browser one `browserAuthFetch`, or a 429 deletes sessions.
 - A new browser-side host goes in `src/lib/security/csp.ts`; a new inline script needs the nonce. Changing pdf.js (CDN) means updating `PDFJS_SCRIPTS` and `PDFJS_INTEGRITY` (`src/lib/client/pdf.ts`).
-- Logs: never log content. Throw DB failures with `databaseError()`, mark provider errors with `markProviderError()`. Fields such as `query`, `content`, `name` are redacted. `logger.ts` must not reach middleware (edge) or import `server-only`.
+- Logs: never log content. Throw DB failures with `databaseError()`, mark provider errors with `markProviderError()`. Fields such as `query`, `content`, `name` are redacted. `logger.ts` also runs in middleware (edge) and in plain Node scripts, so use only edge-safe APIs there (`node:async_hooks` is) and never import `server-only`. Users never see provider text: failed documents store a message from `src/lib/ingestErrors.ts`.
 - **Embedding fallback:** if Gemini fails at query time, search uses mock vectors (near-random). It is labelled (`degraded`, warning log, UI notice), not an error. Ingest fails instead of storing them.
 - New LLM calls build prompts with `isolatedPrompt`: nothing interpolated in the instructions; pass the user's current question through `ask` and all other text through `quote`.
 - New paths that show model text need `answerFilterFor` or `linkRemover`. Render it as text, never markdown.
