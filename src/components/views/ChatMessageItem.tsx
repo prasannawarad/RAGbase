@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
-import { AgentTrace, CitedText, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
+import Markdown from "@/components/Markdown";
+import { AgentTrace, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
 import type { ChatMessage } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
@@ -67,10 +68,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             <span style={{ animation: "pulse 1s infinite" }}>⟳</span>{" "}
             {msg.agentSteps && !msg.streamText ? "Agent working…" : "Generating…"}
           </div>
-          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
-            {msg.streamText || " "}
-            <span className="streaming-cursor" />
-          </p>
+          <Markdown text={msg.streamText} streaming tail={<span className="streaming-cursor" />} />
         </div>
       ) : (
         /* ─── Final assistant message ─── */
@@ -82,14 +80,14 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{msg.timestamp}</span>
           </div>
           {msg.agentSteps && msg.agentSteps.length > 0 && <AgentTrace steps={msg.agentSteps} live={false} />}
-          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.8, marginBottom: 10, whiteSpace: "pre-wrap" }}>
-            <CitedText
+          <div style={{ marginBottom: 10 }}>
+            <Markdown
               text={msg.text}
               onCitationClick={(i) => {
                 if (msg.retrievedChunks[i]) onShowSources(msg.retrievedChunks);
               }}
             />
-          </p>
+          </div>
           {msg.interrupted && (
             <div style={{ marginBottom: 10 }}>
               <WarnNotice>The answer was interrupted and may be incomplete.</WarnNotice>

@@ -119,8 +119,8 @@ export function ScoreBar({ score, max = 1 }: { score: number; max?: number }) {
   );
 }
 
-/** Answer text with every [Source N] turned into a button. */
-export function CitedText({ text, onCitationClick }: { text: string; onCitationClick: (sourceIndex: number) => void }) {
+/** Answer text with every [Source N] turned into a button (disabled without a handler, while streaming). */
+export function CitedText({ text, onCitationClick }: { text: string; onCitationClick?: (sourceIndex: number) => void }) {
   const parts = text.split(/(\[Source\s+\d+\])/g);
   return parts.map((p, idx) => {
     const m = p.match(/^\[Source\s+(\d+)\]$/);
@@ -131,7 +131,8 @@ export function CitedText({ text, onCitationClick }: { text: string; onCitationC
       <button
         key={idx}
         type="button"
-        onClick={() => onCitationClick(n - 1)}
+        disabled={!onCitationClick}
+        onClick={() => onCitationClick?.(n - 1)}
         className="hov mono"
         style={{
           display: "inline-flex",
@@ -145,7 +146,7 @@ export function CitedText({ text, onCitationClick }: { text: string; onCitationC
           color: "var(--text-bright)",
           fontSize: 11,
           lineHeight: 1.4,
-          cursor: "pointer",
+          cursor: onCitationClick ? "pointer" : "default",
           verticalAlign: "baseline",
         }}
       >
