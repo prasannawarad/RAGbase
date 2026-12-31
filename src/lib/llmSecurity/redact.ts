@@ -46,11 +46,13 @@ const MAYBE_SECRET_NAME = /(?:(?:^|[_-])[Tt]oken|_TOKEN|^TOKEN|[a-z0-9]Token|^[A
 const NOT_A_SECRET =
   /^(?:required|optional|mandatory|needed|string|text|null|undefined|none|true|false|missing|invalid|incorrect|expired|wrong|unset|empty|hidden|changed|reset|must|should|shall|may|can|cannot|will|is|are|was|has|the|this|that|your|our|its|not|for|with|\[secret|process\.env.*|\$.*)$/i;
 
+const PROSE_AFTER_SECRET = /^(?:ingredients?|recipes?|sauces?|formulas?|weapons?|agents?|services?|ballots?|santa|society)$/i;
+
 function maskAssignment(whole: string, name: string, equals: string, value: string): string {
   const [, open, inner, close] = value.match(/^(["']?)([\s\S]*?)(\\*["']?)$/)!;
   const bare = inner!.replace(/[.)\]}>]+$/, "");
-  // "The secret: patience" is prose; `secret=patience` is not.
-  const prose = /^secrets?$/i.test(name) && /:\s/.test(equals) && !open && /^[a-z]+$/.test(bare);
+  // "Secret: ingredient" and "secret: swordfish" have the same shape, so only words that commonly follow "secret" pass.
+  const prose = /^secrets?$/i.test(name) && /:\s/.test(equals) && !open && PROSE_AFTER_SECRET.test(bare);
   const secret = SECRET_NAME.test(name)
     ? !prose && !NOT_A_SECRET.test(bare)
     : MAYBE_SECRET_NAME.test(name) && bare.length >= 8 && /\d/.test(bare) && /[a-z]/i.test(bare);
