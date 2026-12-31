@@ -77,6 +77,8 @@ export async function parseBody<T>(
 
 /** Enough to fix a request by; without a cap the reply grows with the number of mistakes in the body. */
 const MAX_ISSUES = 10;
+/** Zod quotes the rejected value in some messages (enums), so a long one would be echoed back. */
+const MAX_MESSAGE_CHARS = 200;
 
 /** Validate an already-parsed value (e.g. route params). */
 export function validate<T>(schema: ZodType<T, ZodTypeDef, unknown>, value: unknown): ParseResult<T> {
@@ -84,7 +86,7 @@ export function validate<T>(schema: ZodType<T, ZodTypeDef, unknown>, value: unkn
   if (parsed.success) return { ok: true, data: parsed.data };
   const issues = parsed.error.issues.slice(0, MAX_ISSUES).map((i) => ({
     path: i.path.join("."),
-    message: i.message,
+    message: i.message.slice(0, MAX_MESSAGE_CHARS),
   }));
   const first = issues[0];
   const message = first?.path ? `Invalid "${first.path}": ${first.message}` : "Invalid request";

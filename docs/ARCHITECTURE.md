@@ -703,14 +703,15 @@ before the database is restored or migrated. Then do these in order. Applying th
 search.
 
 1. **Back up / decide on existing data.** Existing rows have no owner and become invisible after 005.
-   Either keep them (backfill, step 4) or discard them (`delete from public.documents where user_id is null;`).
+   Take a backup, then choose: keep them (backfill) or discard them. Both happen in step 4, because 005 creates the column.
 2. **Dashboard → Authentication:** keep Email enabled; turn on **Allow anonymous sign-ins**; set the
    Site URL to your deployed domain (and add `http://localhost:3000/auth/callback` and
    `<your-domain>/auth/callback` to Redirect URLs). For fast local testing you can disable "Confirm email".
 3. **SQL editor:** run `005_auth_tenancy.sql`.
 4. **Create your user** in the dashboard (Authentication → Users → Add user; the new app is not deployed yet and the
    old one has no sign-up), copy its id, run the two `update … set user_id`
-   statements from the BACKFILL section of 005, then **run 005 again** so `NOT NULL` is applied.
+   statements from the BACKFILL section of 005 (or, to discard the old rows instead,
+   `delete from public.documents where user_id is null;`), then **run 005 again** so `NOT NULL` is applied.
 5. **SQL editor:** run `006_search_indexes.sql`.
 6. **`.env.local`:** `NEXT_PUBLIC_SUPABASE_ANON_KEY` is now **required** (it was optional before). For
    `npm run eval`, also set `EVAL_EMAIL` / `EVAL_PASSWORD` for an account that owns the documents the

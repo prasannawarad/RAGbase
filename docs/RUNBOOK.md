@@ -83,17 +83,19 @@ delete them. Do this **before** restoring or migrating the database:
    deployments that already exist keep their copy. If a paused project does not let you change keys, finish step 1, restore,
    and change the key straight away, before migrating. If the anon key changes with it, use the new one below.
 3. Remove `SUPABASE_SERVICE_ROLE_KEY` from the Vercel project. The app does not use it (`npm run reembed` does, locally).
-4. Check: an old deployment's URL no longer opens, or its `/api/documents` no longer returns documents.
+4. Check: an old deployment's URL no longer opens. If you relied on the key change instead, check **right after the restore,
+   before migrating**, that its `/api/documents` returns no documents: while the database is paused it returns none anyway.
 
 **Never promote or roll back to a deployment from before migration 005** (§7).
 
-Order: old deployments and key → restore (§3) → migrations → deploy.
+Order: old deployments and key → restore (§3) → check 4 again → back up → migrations → deploy.
 
 ### Steps
 
 1. Create the Supabase project. Under Authentication: keep Email on, enable **anonymous sign-ins**, set
    the Site URL and add `<your-domain>/auth/callback` to Redirect URLs.
-2. In the SQL editor run, in order, every file in `supabase/migrations/`:
+2. If the project already holds data, **back up the database first** (`supabase db dump`, or a dashboard backup if your plan
+   has them): there are no down migrations. Then, in the SQL editor, run in order every file in `supabase/migrations/`:
 
    | File | Adds |
    |---|---|
