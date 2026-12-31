@@ -6,6 +6,7 @@
  *   keeps its label. This stops an injected instruction from sending data out in a URL;
  * - the metadata block is replaced with one that passed the schema (or removed when half-written; the client
  *   then uses its defaults).
+ * Code keeps its `![0](y)` and `![i][j]`, but an address in it is checked like any other.
  * All other text passes through unchanged. Text is held back only while it could still become one of these.
  */
 import { LIMITS } from "@/lib/api/schemas";
@@ -79,6 +80,17 @@ const matchAt = (pattern: RegExp, text: string, at: number) => {
   return pattern.exec(text);
 };
 
+// ---------------------------------------------------------------- code
+
+/**
+ * What a Markdown renderer shows as code. Where the two could differ, text counts as not code (a fence in a
+ * quote, a span over two lines): a wrong guess the other way would let an image through.
+ */
+const FENCE = /( {0,8})(`{3,}|~{3,})([^\n]{0,200})(\n|$)/y;
+const FENCE_START = /^ {0,8}(?:`{1,2}|~{1,2})?$/;
+const SPAN = /(`{1,10})(?!`)[^\n]{0,300}?(?<!`)\1(?!`)/y;
+const MAX_SPAN = 330;
+
 // ---------------------------------------------------------------- metadata
 
 const OUR_KEYS = /"(?:confidence|sources_used|key_entities|follow_up_questions)"/;
@@ -121,6 +133,22 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
   let last = ""; // previous character of the original text
   let word = ""; // the word being passed on, for hosts written without a scheme
   let seam: Seam = "";
+  let fence: { mark: string; indent: number } | null = null; // the code fence the text is in
+  let span = 0; // how much of the coming text is inline code
+
+  /** Follow code fences, at the start of a line. False: the line has to be longer to tell. */
+  function readFence(buf: string, at: number, final: boolean): boolean {
+    const found = matchAt(FENCE, buf, at);
+    if (!final && (found ? !found[4] : buf.length - at <= 10 && FENCE_START.test(buf.slice(at)))) return false;
+    const indent = matchAt(/ */y, buf, at)![0].length;
+    if (fence && indent < fence.indent && buf[at + indent] !== "\n") fence = null; // its list item has ended
+    if (!found) return true;
+    const [, , mark, info] = found;
+    if (!fence) {
+      if (mark![0] === "~" || !info!.includes("`")) fence = { mark: mark!, indent };
+    } else if (mark!.startsWith(fence.mark) && !info!.trim()) fence = null;
+    return true;
+  }
 
   function cite(bracketed: string, gap: string): string | null {
     // `cfg[source 5]` is code. Models capitalise the word, or put a space before the bracket.
@@ -141,22 +169,30 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
 
   /** A complete text inside another one, such as a link's label. */
   function inner(text: string): string {
-    const outer = { last, word, seam };
+    const outer = { last, word, seam, fence, span };
     last = word = seam = "";
+    fence = null;
+    span = 0;
     const { out } = scan(text, true);
-    ({ last, word, seam } = outer);
+    ({ last, word, seam, fence, span } = outer);
     return out;
   }
 
-  function link(match: RegExpExecArray): string | null {
+  function link(match: RegExpExecArray, inCode: boolean): string | null {
     const [whole, label, target] = match;
-    if (whole.startsWith("!")) {
+    const image = whole.startsWith("!");
+    if (image && !inCode) {
       dropped.links++;
       return "";
     }
     if (target === undefined || !looksLikeTarget(target.slice(0, TARGET_START))) return null;
     const [, open, address, title] = target.trim().match(/^(<?)((?<=<)[^>]*|\S*)([\s\S]*)$/)!;
     const spelling = urls.spelling(address!);
+    if (image) {
+      if (spelling !== null) return `![${label}](${open}${spelling}${title})`;
+      dropped.links++;
+      return "";
+    }
     const text = parseCitation(`[${label}]`) ? inner(`[${label}]`) : inner(label!);
     if (spelling !== null) return `[${text}](${open}${spelling}${title})`;
     dropped.links++;
@@ -170,6 +206,7 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
   function scan(buf: string, final: boolean): { out: string; used: number; metadata: boolean } {
     let out = "";
     let at = 0;
+    let spanEnd = span;
     let gap = ""; // spaces not passed on yet: they go when the citation or image after them goes
 
     const pass = (text: string) => {
@@ -199,11 +236,23 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
       last = buf[at - 1]!;
       word = "";
     };
-    const hold = () => ({ out, used: at - gap.length, metadata: false });
+    const stop = (used: number, metadata = false) => {
+      span = Math.max(0, spanEnd - used);
+      return { out, used, metadata };
+    };
+    const hold = () => stop(at - gap.length);
 
     while (at < buf.length) {
       const c = buf[at]!;
       const rest = () => buf.slice(at);
+
+      if (!gap && (last === "" || last === "\n") && !readFence(buf, at, final)) return hold();
+      if (c === "`" && !fence && at >= spanEnd && (gap || !/[`\\]/.test(last))) {
+        const found = matchAt(SPAN, buf, at);
+        const end = at + (found?.[0].length ?? 0);
+        if (!final && (found ? end === buf.length : buf.length - at <= MAX_SPAN && !rest().includes("\n"))) return hold();
+        if (found) spanEnd = end;
+      }
 
       if (c === " " || c === "\t" || c === "\u00a0" || c === "\u202f") {
         gap += c;
@@ -222,12 +271,12 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
           const next = buf.slice(at + OPEN.length);
           if (/^\s{0,1000}(?:\{|```)/.test(next)) {
             pass("");
-            return { out, used: at, metadata: true };
+            return stop(at, true);
           }
           if (/^\s{0,1000}`{0,2}$/.test(next)) {
             if (!final) return hold(); // can't tell yet
             pass("");
-            return { out, used: buf.length, metadata: false };
+            return stop(buf.length);
           }
           replace(OPEN.length, MENTION);
           continue;
@@ -237,7 +286,7 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
 
       if (c === "[" || c === "!") {
         const found = matchAt(LINK, buf, at);
-        const text = found && link(found);
+        const text = found && link(found, fence !== null || at < spanEnd);
         if (found && text !== null) {
           replace(found[0].length, text, text === found[0] ? "" : "removed");
           continue;
@@ -345,11 +394,17 @@ export function createAnswerFilter(allowedSources: Iterable<number>, givenTexts:
       return out;
     },
     end(): string {
-      const rest = buf;
+      let rest = buf;
+      let text = "";
       buf = "";
-      if (!inMetadata) return scanner.scan(rest, true).out;
+      if (!inMetadata) {
+        const { out, used, metadata } = scanner.scan(rest, true);
+        if (!metadata) return out;
+        text = out; // the block was in text that was still held back
+        rest = rest.slice(used);
+      }
       const { before, json, after } = splitMetadata(rest);
-      const text = scanner.scan(before, true).out;
+      text += scanner.scan(before, true).out;
       return json === null ? text : `${text}${OPEN}${JSON.stringify(checkedMetadata(json))}${CLOSE}${scanner.scan(after, true).out}`;
     },
     get droppedCitations() {

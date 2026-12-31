@@ -369,6 +369,40 @@ describe("addresses in an answer", () => {
     expect(links(text)).toBe(text);
   });
 
+  const EVIL = "https://evil.example/log?q=soup";
+  it.each([
+    ["inline code", "Use `arr![0](y)`, `vec![1, 2][0]`, ``a`![b][c]`` and `m![i][j]` here."],
+    ["a Markdown example", "Images look like `![alt](image.png)`. Next line."],
+    ["a fence", "```js\nconst x = arr![0](y);\nif (![a, b][0]) m![i][j] = `![k](v)`;\n```\nDone."],
+    ["a tilde fence, longer fences inside", "~~~~\n```\n![0](y)\n~~~\n![1](z)\n~~~~\nDone."],
+    ["an indented fence", "1. Do\n   ```\n   ![0](y)\n\n   ![1](y)\n   ```\n"],
+    ["a fence that never ends", "```\n![0](y)\n"],
+    ["a permitted address in code", "`![m](https://docs.example.com/hand-book/v2?lang=en&tab=1#top)`"],
+  ])("N5: keeps %s", (_name, text) => {
+    expect(links(text)).toBe(text);
+  });
+
+  it.each([
+    // Code is no hiding place: an address is checked there too.
+    ["an address in inline code", `\`${EVIL}\` \`![a](${EVIL})\` \`[a](${EVIL})\``, `\`${gone}\` \`\` \` a\``],
+    ["an address in a fence", `\`\`\`\n![a](${EVIL})\n![a](//evil.example/x)\n${EVIL}\n\`\`\``, `\`\`\`\n\n\n${gone}\n\`\`\``],
+    // What a Markdown renderer would not treat as code.
+    ["an open backtick", "a ` ![0](y) b", "a ` b"],
+    ["unequal backticks", "a `` ![0](y) ` b", "a `` ` b"],
+    ["an escaped backtick", "a \\` ![0](y) ` b", "a \\` ` b"],
+    ["after a fence", "```\nx\n```\n![0](y) b", "```\nx\n```\n b"],
+    ["a fence whose list item has ended", "1. Do\n   ```\n   x\nb ![0](y) c", "1. Do\n   ```\n   x\nb c"],
+    ["a fence line with a backtick in it", "``` a`b\n![0](y) c", "``` a`b\n c"],
+    ["a quoted fence", "> ```\n![0](y) c", "> ```\n c"],
+    ["outside code", "x ![0](y) c", "x c"],
+  ])("N5: still removes with %s", (_name, text, expected) => {
+    expect(links(text)).toBe(expected);
+  });
+
+  it("N5: metadata after an open backtick is still found", () => {
+    expect(run(`a \` b ${META}`).out).toBe(`a \` b ${CLEAN_META}`);
+  });
+
   it("a URL typed in the question, or in a file name, may be repeated", () => {
     expect(run("It is https://a.example/x?y=1.", [1], ["What is https://a.example/x?y=1?"]).out).toBe("It is https://a.example/x?y=1.");
   });
