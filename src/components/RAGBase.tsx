@@ -64,7 +64,8 @@ export default function RAGBase() {
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const menuButton = menuButtonRef.current;
-    sidebarRef.current?.querySelector<HTMLElement>("nav button")?.focus();
+    // The panel, not its first button: with reduced motion its content becomes visible a frame later.
+    sidebarRef.current?.focus();
     // From tablet width up the sidebar is always there and no longer a menu.
     const wide = window.matchMedia("(min-width: 768px)");
     const close = () => setSidebarOpen(false);
@@ -135,11 +136,12 @@ export default function RAGBase() {
       {/* The closed phone menu is invisible, not just off screen, so Tab and screen readers skip it. */}
       <div
         ref={sidebarRef}
+        tabIndex={-1}
         role={sidebarOpen ? "dialog" : undefined}
         aria-modal={sidebarOpen || undefined}
         aria-label={sidebarOpen ? "Menu" : undefined}
         className={`
-          fixed inset-y-0 left-0 z-50 flex h-full w-64 shrink-0 flex-col overflow-hidden
+          fixed inset-y-0 left-0 z-50 flex h-full w-64 shrink-0 flex-col overflow-hidden outline-none
           border-r border-[var(--border)] bg-[var(--surface)]
           duration-300 ease-out
           ${sidebarOpen ? "translate-x-0 transition-transform" : "invisible -translate-x-full transition-[transform,visibility]"}
