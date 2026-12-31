@@ -1,10 +1,11 @@
 import { useRef } from "react";
 import { S } from "@/components/styles";
-import { DEGRADED_SEARCH, SearchModeBadge, ViewTitle, WarnNotice } from "@/components/ui";
+import { DEGRADED_SEARCH, LLM_BUDGET_SPENT, SearchModeBadge, ViewTitle, WarnNotice } from "@/components/ui";
 import ChatMessageItem from "@/components/views/ChatMessageItem";
 import SourcesDrawer from "@/components/views/SourcesDrawer";
 import type { ChatState } from "@/hooks/useChat";
 import type { DocumentsState } from "@/hooks/useDocuments";
+import { plural } from "@/lib/client/plural";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 export default function ChatView({
@@ -20,7 +21,7 @@ export default function ChatView({
 }) {
   const {
     messages, clearMessages, input, setInput, loading, submit, suggest,
-    sources, degraded, sourcesOpen, setSourcesOpen, showSources, endRef, inputRef,
+    sources, degraded, llmBudgetSpent, sourcesOpen, setSourcesOpen, showSources, endRef, inputRef,
   } = chat;
   const sourcesBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -33,7 +34,7 @@ export default function ChatView({
         <div className="min-w-0">
           <ViewTitle>Knowledge Q&A</ViewTitle>
           <div className="flex flex-wrap items-center gap-2" style={{ marginTop: 2 }}>
-            <p className="text-sm text-[var(--text)] md:text-base">{docs.totalDocuments} docs · {docs.totalChunks} chunks</p>
+            <p className="text-sm text-[var(--text)] md:text-base">{plural(docs.totalDocuments, "doc")} · {plural(docs.totalChunks, "chunk")}</p>
             <SearchModeBadge mode={useHybridSearch ? "hybrid" : "vector"} />
             <span style={{ fontSize: 12, color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>⟳ Streaming</span>
           </div>
@@ -110,7 +111,7 @@ export default function ChatView({
                       <div key={i} style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--primary)", animation: `pulse 1s ease ${i * 0.15}s infinite` }} />
                     ))}
                     <span style={{ fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", marginLeft: 6 }}>
-                      Embedding → {useHybridSearch ? "BM25+Vector" : "Vector"} search → Streaming…
+                      Embedding → {useHybridSearch ? "Full-text + vector" : "Vector"} search → Streaming…
                     </span>
                   </div>
                 </div>
@@ -122,6 +123,11 @@ export default function ChatView({
           {degraded && (
             <div style={{ paddingBottom: 10 }}>
               <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>
+            </div>
+          )}
+          {llmBudgetSpent && (
+            <div style={{ paddingBottom: 10 }}>
+              <WarnNotice>{LLM_BUDGET_SPENT}</WarnNotice>
             </div>
           )}
           <div style={{ display: "flex", gap: 8, padding: "12px 0", borderTop: "1px solid var(--border)" }}>

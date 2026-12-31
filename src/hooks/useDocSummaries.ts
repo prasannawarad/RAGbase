@@ -1,23 +1,36 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { fetchSummary } from "@/lib/client/chat";
 import { errorToMessage } from "@/lib/client/http";
 import type { DocSummary } from "@/lib/client/types";
 
 /** On-demand LLM summaries, kept for the session. */
-export function useDocSummaries(onError: (msg: string) => void) {
+export function useDocSummaries({
+  onError,
+  onResolved,
+}: {
+  onError: (msg: string) => void;
+  onResolved: (shown: string) => void;
+}) {
   const [summaries, setSummaries] = useState<Record<string, DocSummary>>({});
-  const [loading, setLoading] = useState(false);
+  /** Documents being summarized now; each row shows only its own state. */
+  const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
+  const failures = useRef(new Map<string, string>());
 
-  const summarize = async (docId: string) => {
-    if (summaries[docId]) return;
-    setLoading(true);
+  const summarize = async ({ id, name }: { id: string; name: string }) => {
+    if (summaries[id] || loading.has(id)) return;
+    setLoading((prev) => new Set(prev).add(id));
     try {
-      const summary = await fetchSummary(docId);
-      setSummaries((prev) => ({ ...prev, [docId]: summary }));
+      const summary = await fetchSummary(id);
+      setSummaries((prev) => ({ ...prev, [id]: summary }));
+      const shown = failures.current.get(id);
+      if (shown) onResolved(shown);
+      failures.current.delete(id);
     } catch (err: unknown) {
-      onError(errorToMessage(err));
+      const message = `Could not summarize "${name}": ${errorToMessage(err)}`;
+      failures.current.set(id, message);
+      onError(message);
     } finally {
-      setLoading(false);
+      setLoading((prev) => new Set([...prev].filter((other) => other !== id)));
     }
   };
 

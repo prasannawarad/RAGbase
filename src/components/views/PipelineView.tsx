@@ -58,13 +58,14 @@ export default function PipelineView({
             <div style={S.cfgVal}>{topK}</div>
           </div>
           <div style={{ marginBottom: 14 }}>
-            <label style={S.cfgLabel}>Vector Similarity Threshold</label>
+            <label style={S.cfgLabel}>Minimum Match Score</label>
             <input type="range" min="0" max="0.8" step="0.05" value={similarityThreshold}
               onChange={(e) => setSimilarityThreshold(Number(e.target.value))} style={{ width: "100%", accentColor: "var(--accent)" }} />
             <div style={S.cfgVal}>{similarityThreshold.toFixed(2)}</div>
           </div>
           <div style={{ padding: "8px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, color: "var(--text)", lineHeight: 1.5 }}>
-            Applied to vector score. Chunks below threshold excluded even in hybrid mode.
+            Chat leaves out chunks that score lower, in hybrid mode too. The score is 1 / (1 + vector distance): 1.00 is
+            identical and 0.33 is the lowest possible, so a setting of 0.30 or less leaves nothing out.
           </div>
         </div>
 
@@ -74,15 +75,15 @@ export default function PipelineView({
           <div role="radiogroup" aria-label="Search strategy" className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {[
               {
-                label: "Hybrid (BM25 + Vector)",
+                label: "Hybrid (Full-text + Vector)",
                 value: true,
-                desc: "Reciprocal Rank Fusion combines BM25 keyword ranking with semantic vector similarity. Best for most queries — catches exact terms AND semantic meaning.",
+                desc: "Reciprocal Rank Fusion combines Postgres full-text keyword ranking with semantic vector similarity. Best for most queries — catches exact terms AND semantic meaning.",
                 best: "Recommended for production",
               },
               {
-                label: "Vector Only (Cosine)",
+                label: "Vector Only",
                 value: false,
-                desc: "Pure semantic search using cosine similarity on 768-dim embeddings. Better for highly conceptual queries where exact keyword matches don't matter.",
+                desc: "Pure semantic search by distance between 768-dim embeddings. Better for highly conceptual queries where exact keyword matches don't matter.",
                 best: "Pure semantic queries",
               },
             ].map((opt) => (
@@ -117,7 +118,7 @@ export default function PipelineView({
           {/* RRF explanation */}
           <div style={{ marginTop: 10, padding: "10px 12px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, color: "var(--text)", lineHeight: 1.6, fontFamily: "var(--font-mono), ui-monospace, monospace" }}>
             <span style={{ color: "var(--accent2)", fontWeight: 700 }}>RRF formula:</span>{" "}
-            score(d) = Σ 1/(k + rank_i(d)) where k=60 — ranks are fused across BM25 and vector rankings.
+            score(d) = Σ 1/(k + rank_i(d)) where k=60 — ranks are fused across the full-text and vector rankings.
             This is the same approach used by Elasticsearch&apos;s hybrid search.
           </div>
 
@@ -137,7 +138,7 @@ export default function PipelineView({
                   label: "Query Rewriting",
                   checked: useRewrite,
                   toggle: () => setUseRewrite((v) => !v),
-                  desc: "An LLM expands your question with synonyms and normalized terms before embedding + BM25. The original question is still used for the answer.",
+                  desc: "An LLM expands your question with synonyms and normalized terms before the vector and full-text search. The original question is still used for the answer.",
                   best: "Helps vague or short queries",
                 },
                 {
@@ -182,10 +183,10 @@ export default function PipelineView({
         <div style={S.card}>
           <h3 style={S.cardTitle}>🧮 Embeddings</h3>
           {[
-            ["Endpoint", "POST /api/embed", "var(--primary)"],
+            ["Model", "gemini-embedding-001", "var(--primary)"],
             ["Dimensions", "768", "var(--accent)"],
-            ["Batching", "Client → server", "var(--accent2)"],
-            ["Provider", "Your backend", "var(--warn)"],
+            ["Runs", "Server, in batches", "var(--accent2)"],
+            ["Provider", "Google Gemini", "var(--warn)"],
           ].map(([k, v, c]) => (
             <InfoRow key={k} label={k} value={v} color={c} />
           ))}
@@ -226,7 +227,7 @@ export default function PipelineView({
             <span style={{ color: "var(--accent2)" }}>PDF/TXT/MD/CSV</span>{" → "}
             <span style={{ color: "var(--primary)" }}>Sentence Chunker</span>{" → "}
             <span style={{ color: "var(--accent)" }}>Batch Embeddings (768d)</span>{" → "}
-            <span style={{ color: "var(--warn)" }}>Vector Store + BM25</span>{" → "}
+            <span style={{ color: "var(--warn)" }}>Vector + Full-text Index</span>{" → "}
             <span style={{ color: "var(--accent2)" }}>Supabase</span>{" → "}
             <span style={{ color: "var(--danger)" }}>Hybrid Search (RRF)</span>{" → "}
             <span style={{ color: "var(--primary)" }}>Threshold Filter</span>{" → "}

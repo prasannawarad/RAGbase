@@ -610,9 +610,18 @@ limit what it can do when it does. The hard boundary is elsewhere: no LLM call i
 - **Interview answer:** "I don't trust the model to refuse, so the server only lets out addresses it put in."
 - **Override:** _______________________
 
-### D8.4 No markdown sanitiser
-- **Chosen:** answers are rendered as plain text, so there is nothing to sanitise. A test fails if model output becomes
-  markup, a link or a remote load. Adding markdown later needs a link and image policy first.
+### D8.4 A small Markdown renderer without links or images
+- **Options:** plain text · a Markdown library plus a sanitiser · our own renderer for a fixed subset
+- **Chosen:** our own (`src/lib/client/markdown.ts` parses, `src/components/Markdown.tsx` renders): bold, italic, inline
+  and fenced code, headings, lists and tables, for answers only. Questions and document text stay plain.
+- **Why it is safe:** it builds React elements from a fixed list and never HTML from a string, so there is nothing to
+  sanitise. The list has no link, no image and nothing else that loads a URL, and no attribute is ever taken from the
+  text. Link, image and HTML syntax stays visible as text. Tests send attacks through every construct, finished and
+  while streaming, and fail on any element outside the list.
+- **Differences from CommonMark:** `*` and `_` inside a word, `__` and unclosed markers are text, so `2*3*4`,
+  `snake_case` and `__init__` survive. While an answer streams, bold, code and tables take their shape before they are
+  closed, so text doesn't flicker. Parsing is linear in the length of the text and nesting is capped.
+- **Cost:** about 430 lines of our own code. Adding links later needs a link policy first.
 - **Override:** _______________________
 
 ### D8.5 No prompt-leak detector
@@ -666,6 +675,7 @@ limit what it can do when it does. The hard boundary is elsewhere: no LLM call i
   retrieval is coarse. `chunkText` is also quadratic in finding chunk offsets on very large files.
 - **Agent mode ignores rerank, rewrite and the similarity threshold**; the grader replaces the threshold.
 - A `【N】` citation at the start of a line is read as a heading number and gets no link.
+- LaTeX in answers is shown as its source text (`\frac{a}{b}`): there is no maths renderer.
 
 **Security and sessions**
 - Session cookies are readable by page scripts (D5.4). Image-like 404 pages get no CSP (they show no user data).

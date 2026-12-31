@@ -8,7 +8,7 @@ export function scoreTone(v: number): { chip: string; label: string; color: stri
   return { chip: "chip-danger", label: "Weak", color: "var(--danger)" };
 }
 
-/** The score the UI shows for a result: vector similarity in hybrid mode (the fused RRF score isn't a percentage). */
+/** The score the UI shows for a result: 1 / (1 + vector distance), also in hybrid mode (the fused RRF score isn't a percentage). */
 export const chunkScore = (c: { vectorScore?: number; score?: number }, useHybrid: boolean) =>
   (useHybrid ? c.vectorScore : c.score) ?? 0;
 
@@ -39,6 +39,7 @@ export function WarnNotice({ children }: { children: string }) {
 }
 
 export const DEGRADED_SEARCH = "Search results are unreliable: embeddings are temporarily unavailable.";
+export const LLM_BUDGET_SPENT = "Daily AI limit reached: showing plain search results, without rewrite or rerank.";
 
 export function ViewTitle({ children }: { children: string }) {
   return (
@@ -119,8 +120,8 @@ export function ScoreBar({ score, max = 1 }: { score: number; max?: number }) {
   );
 }
 
-/** Answer text with every [Source N] turned into a button. */
-export function CitedText({ text, onCitationClick }: { text: string; onCitationClick: (sourceIndex: number) => void }) {
+/** Answer text with every [Source N] turned into a button (disabled without a handler, while streaming). */
+export function CitedText({ text, onCitationClick }: { text: string; onCitationClick?: (sourceIndex: number) => void }) {
   const parts = text.split(/(\[Source\s+\d+\])/g);
   return parts.map((p, idx) => {
     const m = p.match(/^\[Source\s+(\d+)\]$/);
@@ -131,7 +132,8 @@ export function CitedText({ text, onCitationClick }: { text: string; onCitationC
       <button
         key={idx}
         type="button"
-        onClick={() => onCitationClick(n - 1)}
+        disabled={!onCitationClick}
+        onClick={() => onCitationClick?.(n - 1)}
         className="hov mono"
         style={{
           display: "inline-flex",
@@ -145,8 +147,9 @@ export function CitedText({ text, onCitationClick }: { text: string; onCitationC
           color: "var(--text-bright)",
           fontSize: 11,
           lineHeight: 1.4,
-          cursor: "pointer",
+          cursor: onCitationClick ? "pointer" : "default",
           verticalAlign: "baseline",
+          whiteSpace: "nowrap",
         }}
       >
         {p}

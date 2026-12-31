@@ -62,7 +62,7 @@ export default function SourcesDrawer({
                 Retrieved chunks
               </div>
               <div className="mt-1 text-xs text-[var(--muted)]">
-                {useHybridSearch ? "Hybrid fusion (BM25 + vector → RRF)" : "Vector similarity"}
+                {useHybridSearch ? "Hybrid fusion (full-text + vector → RRF)" : "Vector similarity"}
               </div>
             </div>
             <button
@@ -122,7 +122,7 @@ export default function SourcesDrawer({
                         const t = scoreTone(v);
                         return (
                           <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span className={`chip ${t.chip}`} title="Semantic similarity to your question">
+                            <span className={`chip ${t.chip}`} title="Match score: 1 / (1 + vector distance to your question)">
                               {t.label} · {(v * 100) | 0}%
                             </span>
                             {useHybridSearch && (
@@ -134,7 +134,7 @@ export default function SourcesDrawer({
                         );
                       })()}
                     </div>
-                    <div className="mt-2 text-xs leading-relaxed text-[var(--text)]">
+                    <div className="mt-2 text-xs leading-relaxed text-[var(--text)] [overflow-wrap:anywhere]">
                       {c.contentSnippet}
                     </div>
                   </button>

@@ -56,7 +56,7 @@ export default function DocumentChunks({
         <div
           key={c.id}
           data-chunk-jump={c.id}
-          style={{ padding: "6px 10px", marginBottom: 3, borderLeft: "2px solid var(--border)", fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", lineHeight: 1.4 }}
+          style={{ padding: "6px 10px", marginBottom: 3, borderLeft: "2px solid var(--border)", fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", lineHeight: 1.4, overflowWrap: "anywhere" }}
         >
           <span style={{ color: "var(--primary)", fontWeight: 700 }}>#{c.metadata?.chunkIndex}</span>{" "}
           {c.text.substring(0, 200)}{c.text.length > 200 ? "…" : ""}

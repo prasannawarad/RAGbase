@@ -1,5 +1,6 @@
 import { S } from "@/components/styles";
 import { fileTypeIcon } from "@/components/ui";
+import { plural } from "@/lib/client/plural";
 import type { DocSummary, StoredDocument } from "@/lib/client/types";
 
 export default function DocumentRow({
@@ -27,14 +28,14 @@ export default function DocumentRow({
             {fileTypeIcon(doc.fileType)} {doc.name}
             {doc.pages && (
               <span style={{ marginLeft: 8, fontSize: 12, color: "var(--accent2)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>
-                {doc.pages} pages
+                {plural(doc.pages, "page")}
               </span>
             )}
           </h3>
           <div style={{ display: "flex", gap: "4px 12px", fontSize: 12, color: "var(--text)", flexWrap: "wrap", alignItems: "center" }}>
-            <span>{doc.charCount.toLocaleString()} chars</span>
-            <span>{doc.wordCount.toLocaleString()} words</span>
-            <span>{doc.chunks} chunks</span>
+            <span>{plural(doc.charCount, "char")}</span>
+            <span>{plural(doc.wordCount, "word")}</span>
+            <span>{plural(doc.chunks, "chunk")}</span>
             {doc.status && doc.status !== "indexed" && (
               <>
                 {doc.status === "failed" ? (
@@ -63,7 +64,7 @@ export default function DocumentRow({
               disabled={summarizing}
               style={{ ...S.btnOut, padding: "4px 10px", fontSize: 11 }}
             >
-              {summarizing ? "..." : "✨ Summarize"}
+              {summarizing ? "Summarizing…" : "✨ Summarize"}
             </button>
           )}
           <button onClick={onRemove} className="hov" style={{ ...S.btnDanger, padding: "4px 10px", fontSize: 11 }}>
@@ -73,7 +74,7 @@ export default function DocumentRow({
       </div>
 
       {summary && (
-        <div style={{ marginTop: 10, padding: "12px 14px", background: "var(--surface2)", borderRadius: 6, borderLeft: "2px solid var(--primary)" }}>
+        <div style={{ marginTop: 10, padding: "12px 14px", background: "var(--surface2)", borderRadius: 6, borderLeft: "2px solid var(--primary)", overflowWrap: "anywhere" }}>
           <p style={{ fontSize: 12, color: "var(--text-bright)", lineHeight: 1.5, marginBottom: 8 }}>
             {summary.summary}
           </p>
@@ -91,7 +92,7 @@ export default function DocumentRow({
         </div>
       )}
 
-      <div style={{ marginTop: 8, padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", maxHeight: 60, overflow: "hidden", lineHeight: 1.5 }}>
+      <div style={{ marginTop: 8, padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 11, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", maxHeight: 60, overflow: "hidden", lineHeight: 1.5, overflowWrap: "anywhere" }}>
         {doc.preview}…
       </div>
     </div>

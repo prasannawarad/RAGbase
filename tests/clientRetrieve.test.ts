@@ -16,12 +16,23 @@ describe("fetchRetrieve: degraded embeddings", () => {
     [{ results: [], degraded: true, embeddingSource: "mock-fallback" }, true],
   ])("%j -> degraded %s", async (body, degraded) => {
     respond(200, body);
-    expect(await search()).toEqual({ results: [], error: null, degraded });
+    expect(await search()).toEqual({ results: [], error: null, degraded, llmBudgetSpent: false });
   });
 
   it("is not degraded when the request itself failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     respond(500, { error: "Request failed", code: "internal_error" });
-    expect(await search()).toEqual({ results: [], error: "Request failed", degraded: false });
+    expect(await search()).toEqual({ results: [], error: "Request failed", degraded: false, llmBudgetSpent: false });
+  });
+});
+
+describe("fetchRetrieve: daily AI limit", () => {
+  it.each([
+    [{ results: [], llmBudgetSpent: true }, true],
+    [{ results: [], llmBudgetSpent: false }, false],
+    [{ results: [] }, false], // an older server
+  ])("%j -> llmBudgetSpent %s", async (body, llmBudgetSpent) => {
+    respond(200, body);
+    expect(await search()).toMatchObject({ error: null, llmBudgetSpent });
   });
 });

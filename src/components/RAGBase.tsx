@@ -18,6 +18,7 @@ import { useChunkInspector } from "@/hooks/useChunkInspector";
 import { useDocSummaries } from "@/hooks/useDocSummaries";
 import { useDocuments } from "@/hooks/useDocuments";
 import { UPLOAD_BUSY, useIngestion } from "@/hooks/useIngestion";
+import { useModalKeys } from "@/hooks/useModalKeys";
 import { useRetrievalSettings } from "@/hooks/useRetrievalSettings";
 import { VIEWS, type View } from "@/lib/client/views";
 import type { RetrievalResult } from "@/lib/retrievalResult";
@@ -31,6 +32,8 @@ export default function RAGBase() {
   const [view, setView] = useState<View>(VIEWS.UPLOAD);
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
@@ -44,23 +47,36 @@ export default function RAGBase() {
     if (!navigated.current) setView(VIEWS.CHAT);
   }, []);
 
+  /** Take down an error that no longer applies, unless a newer message has replaced it. */
+  const resolveError = useCallback((shown: string, rest = "") => setError((now) => (now === shown ? rest : now)), []);
+
   const settings = useRetrievalSettings();
   const { useHybridSearch } = settings;
   // The inspector and the chart list every document; the other views work from pages and server totals.
   const docs = useDocuments({ needAll: view === VIEWS.CHUNKS || view === VIEWS.ANALYTICS, onError: setError, onLoaded: openChat });
-  const ingestion = useIngestion({ docs, settings, onError: setError, onComplete: openChat });
+  const ingestion = useIngestion({ docs, settings, onError: setError, onResolved: resolveError, onComplete: openChat });
   const chat = useChat({ settings, visible: view === VIEWS.CHAT, onError: setError });
   const inspector = useChunkInspector({ useHybridSearch, onError: setError });
-  const summaries = useDocSummaries(setError);
+  const summaries = useDocSummaries({ onError: setError, onResolved: resolveError });
 
   useEffect(() => {
     if (!sidebarOpen) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const menuButton = menuButtonRef.current;
+    // The panel, not its first button: with reduced motion its content becomes visible a frame later.
+    sidebarRef.current?.focus();
+    // From tablet width up the sidebar is always there and no longer a menu.
+    const wide = window.matchMedia("(min-width: 768px)");
+    const close = () => setSidebarOpen(false);
+    wide.addEventListener("change", close);
     return () => {
       document.body.style.overflow = prev;
+      wide.removeEventListener("change", close);
+      menuButton?.focus();
     };
   }, [sidebarOpen]);
+  useModalKeys(sidebarOpen, sidebarRef, () => setSidebarOpen(false));
 
   const openChunk = (chunk: RetrievalResult) => {
     inspector.jumpTo(chunk);
@@ -117,13 +133,19 @@ export default function RAGBase() {
         />
       )}
 
+      {/* The closed phone menu is invisible, not just off screen, so Tab and screen readers skip it. */}
       <div
+        ref={sidebarRef}
+        tabIndex={-1}
+        role={sidebarOpen ? "dialog" : undefined}
+        aria-modal={sidebarOpen || undefined}
+        aria-label={sidebarOpen ? "Menu" : undefined}
         className={`
-          fixed inset-y-0 left-0 z-50 flex h-full w-64 shrink-0 flex-col overflow-hidden
+          fixed inset-y-0 left-0 z-50 flex h-full w-64 shrink-0 flex-col overflow-hidden outline-none
           border-r border-[var(--border)] bg-[var(--surface)]
-          transition-transform duration-300 ease-out
-          ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
-          md:static md:inset-auto md:z-auto md:translate-x-0
+          duration-300 ease-out
+          ${sidebarOpen ? "translate-x-0 transition-transform" : "invisible -translate-x-full transition-[transform,visibility]"}
+          md:visible md:static md:inset-auto md:z-auto md:translate-x-0
         `}
       >
         <Sidebar
@@ -145,7 +167,9 @@ export default function RAGBase() {
           <div className="flex items-center gap-1">
             <ThemeToggle />
             <button
+            ref={menuButtonRef}
             type="button"
+            aria-expanded={sidebarOpen}
             className="inline-flex h-10 w-10 items-center justify-center text-lg text-[var(--text-bright)] transition-all duration-200"
             onClick={() => setSidebarOpen((prev) => !prev)}
             aria-label={sidebarOpen ? "Close menu" : "Open menu"}
@@ -173,7 +197,7 @@ export default function RAGBase() {
                 {error && (
                   <div className="break-words" style={S.errorBar}>
                     <span>⚠️</span>
-                    <span role="alert" style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{error}</span>
+                    <span role="alert" style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", maxHeight: "40dvh", overflowY: "auto" }}>{error}</span>
                     <button onClick={() => setError("")} style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer" }}>✕</button>
                   </div>
                 )}
@@ -222,7 +246,7 @@ export default function RAGBase() {
                   text-center text-xs text-[var(--muted)]
                 `}
               >
-                Built by Prasanna Warad · RAGBase · Backend /api/embed + /api/chat + /api/retrieve · Hybrid BM25+Vector · Supabase pgvector
+                Built by Prasanna Warad · RAGBase · Backend /api/ingest + /api/retrieve + /api/chat · Hybrid full-text + vector · Supabase pgvector
               </footer>
             </div>
           </div>
