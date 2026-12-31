@@ -65,10 +65,13 @@ describe("agent stream", () => {
     await expect(ask([context], true)).rejects.toThrow("network error");
   });
 
-  it("silent close before any text: an empty answer without a notice, as before", async () => {
-    const r = await ask([context]);
-    expect(r.interrupted).toBe(false);
-    expect(parseStreamedResponse(r.raw).answer).toBe("");
+  it.each([
+    ["silent close", [context]],
+    ["no events at all", []],
+    ["done without any text", [context, done]],
+    ["done with only a metadata block", [context, delta(META), done]],
+  ])("%s: throws instead of showing an empty answer", async (_name, events) => {
+    await expect(ask(events as AgentEvent[])).rejects.toThrow("no answer");
   });
 });
 
@@ -76,7 +79,7 @@ describe("chat stream", () => {
   const text = { "X-Chat-Stream": "1", "Content-Type": "text/plain; charset=utf-8" };
   const ask = (parts: string[], broken = false) => {
     stream(parts, { broken, headers: text });
-    return consumeRagChatResponse("p", () => {});
+    return consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {});
   };
 
   it("normal end: complete, no notice", async () => {
@@ -104,8 +107,58 @@ describe("chat stream", () => {
     await expect(ask([], true)).rejects.toThrow("network error");
   });
 
+  it.each([[[]], [[META]], [["  \n"]]])("an empty stream throws instead of showing an empty answer (%j)", async (parts) => {
+    await expect(ask(parts)).rejects.toThrow("no answer");
+  });
+
+  const JSON_TYPE = { "Content-Type": "application/json" };
   it("JSON fallback is complete", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: `Hi ${META}` })));
-    expect((await consumeRagChatResponse("p", () => {})).interrupted).toBe(false);
+    // M3: a full answer that is nothing but metadata is a failure too, not an empty bubble.
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: ` ${META}` }), { headers: JSON_TYPE }));
+    await expect(consumeRagChatResponse({ question: "q", chunkIds: [], history: [] }, () => {})).rejects.toThrow("no answer");
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ mode: "text", text: `Hi ${META}` }), { headers: JSON_TYPE }));
+    expect((await consumeRagChatResponse({ question: "p", chunkIds: [], history: [] }, () => {})).interrupted).toBe(false);
+  });
+});
+
+/** Clear, Clear All or leaving the page: the caller cancelled, so nothing here is an error worth reporting. */
+describe("cancelling an answer", () => {
+  const body = { question: "q", chunkIds: [], history: [] };
+  const modes = [
+    ["chat", (signal: AbortSignal, onDelta: () => void) => consumeRagChatResponse(body, onDelta, signal), "Half an ans"],
+    ["agent", (signal: AbortSignal, delta: () => void) =>
+      consumeAgentResponse({ question: "q", topK: 5, useHybrid: true, history: [] }, { step() {}, context() {}, delta }, signal),
+      encodeEvent({ type: "delta", text: "Half an ans" })],
+  ] as const;
+
+  /** Behaves like fetch: aborting the signal rejects the call or breaks the body. */
+  function abortableFetch(text: string) {
+    vi.stubGlobal("fetch", async (_path: string, init: RequestInit) => {
+      const signal = init.signal;
+      signal?.throwIfAborted();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(text));
+            if (signal) signal.addEventListener("abort", () => c.error(signal.reason));
+            else c.close();
+          },
+        }),
+        { headers: { "X-Chat-Stream": "1" } }
+      );
+    });
+  }
+
+  it.each(modes)("%s: rejects with the abort, not an interrupted answer, and logs nothing", async (_name, ask, text) => {
+    abortableFetch(text);
+    const cancel = new AbortController();
+    await expect(ask(cancel.signal, () => cancel.abort())).rejects.toMatchObject({ name: "AbortError" });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it.each(modes)("%s: cancelled before it starts", async (_name, ask, text) => {
+    abortableFetch(text);
+    await expect(ask(AbortSignal.abort(), () => {})).rejects.toMatchObject({ name: "AbortError" });
+    expect(console.error).not.toHaveBeenCalled();
   });
 });

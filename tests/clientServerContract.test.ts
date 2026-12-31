@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 /** The client's stream and search readers against the real route handlers; only providers and storage are faked. */
-const m = vi.hoisted(() => ({ embed: vi.fn(), groqStream: vi.fn() }));
+const m = vi.hoisted(() => ({ embed: vi.fn(), search: vi.fn(), groqStream: vi.fn() }));
 
 vi.mock("@/lib/auth", () => ({ requireUser: async () => ({ ok: true, supabase: {}, user: { id: "user-1" } }) }));
 vi.mock("@/lib/groq", () => ({
@@ -10,7 +10,13 @@ vi.mock("@/lib/groq", () => ({
   openGroqChatTextStream: m.groqStream,
 }));
 vi.mock("@/lib/gemini", async (original) => ({ ...(await original<typeof import("@/lib/gemini")>()), embedTexts: m.embed }));
-vi.mock("@/lib/search", () => ({ vectorSearch: async () => [], hybridSearchDb: async () => [] }));
+vi.mock("@/lib/vectorDocsToRetrieval", () => ({
+  vectorDocsToRetrievalResults: async (_db: unknown, docs: unknown[]) => docs.map(() => ({ id: "c", documentId: "d", documentName: "d", chunkIndex: 0, content: "text", contentSnippet: "" })),
+}));
+vi.mock("@/lib/llmSecurity/sources", () => ({
+  loadSources: async (_db: unknown, ids: string[]) => ids.map((_id, i) => ({ n: i + 1, documentName: "d", chunkIndex: 0, content: "text" })),
+}));
+vi.mock("@/lib/search", () => ({ vectorSearch: async () => [], hybridSearchDb: m.search }));
 
 import { POST as agent } from "@/app/api/agent/route";
 import { POST as chat } from "@/app/api/chat/route";
@@ -41,6 +47,7 @@ beforeEach(() => {
   __resetGuardForTests();
   for (const k of ["log", "warn", "error"] as const) vi.spyOn(console, k).mockImplementation(() => {});
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => routes[path]!(new Request(`http://localhost${path}`, init)));
+  m.search.mockResolvedValue([]);
   m.embed.mockResolvedValue([new Array(768).fill(0.1)]);
 });
 afterEach(() => {
@@ -50,12 +57,13 @@ afterEach(() => {
 
 const askAgent = () =>
   consumeAgentResponse({ question: "q", topK: 3, useHybrid: true, history: [] }, { step() {}, context() {}, delta() {} });
-const askChat = () => consumeRagChatResponse("q", () => {});
+const askChat = () => consumeRagChatResponse({ question: "q", chunkIds: ["11111111-1111-4111-8111-111111111111"], history: [] }, () => {});
 
 it.each([
   ["agent", askAgent],
   ["chat", askChat],
 ])("%s: a provider that breaks mid-answer is shown as interrupted, a complete answer is not", async (_, ask) => {
+  m.search.mockResolvedValue([{}]);
   m.groqStream.mockResolvedValue(answer("Half an ans", true));
   const cut = await ask();
   expect(cut.interrupted).toBe(true);

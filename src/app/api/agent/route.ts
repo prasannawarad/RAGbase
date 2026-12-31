@@ -1,5 +1,5 @@
 import { buildAgentGraph, type AgentDeps, type AgentStateType } from "@/lib/agent/graph";
-import { buildAnswerPrompt, selectContext } from "@/lib/agent/prompts";
+import { selectContext } from "@/lib/agent/prompts";
 import { encodeEvent, type AgentEvent } from "@/lib/agent/events";
 import { generateText as generateGroq, openGroqChatTextStream, groqModelName } from "@/lib/groq";
 import { generateText as generateGemini, openGeminiChatTextStream, GEMINI_TEXT_MODEL } from "@/lib/gemini";
@@ -13,6 +13,9 @@ import { apiError, parseBody, withRoute } from "@/lib/api/http";
 import { reportError } from "@/lib/errorReporting";
 import { deferCompletion, logger, markProviderError, setLogUser } from "@/lib/logger";
 import { agentSchema } from "@/lib/api/schemas";
+import { buildAnswerPrompt, FIXED_ANSWERS, fitContext, hasText, numberSources } from "@/lib/llmSecurity/answer";
+import { answerFilterFor, filterCounts, type AnswerFilter } from "@/lib/llmSecurity/answerFilter";
+import type { LlmPrompt } from "@/lib/llmSecurity/prompt";
 
 /**
  * POST /api/agent — corrective-RAG agent (see `src/lib/agent/graph.ts`).
@@ -29,10 +32,6 @@ export const runtime = "nodejs";
 
 const providerOf = (model: string) =>
   model === "fallback" ? "fallback" : model === GEMINI_TEXT_MODEL ? "gemini" : "groq";
-
-const FALLBACK_TEXT = `The answer could not be generated right now. Please try again or check server configuration.
-
-<metadata>{"confidence":"low","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
 
 function dailyLimit(envName: string, fallback: number): number {
   const n = Number(process.env[envName]);
@@ -66,22 +65,32 @@ async function agent(req: Request) {
   });
   let llmCalls = 0;
   let failedSearches = 0;
+  let removed: ReturnType<typeof filterCounts> = {};
+
+  // Set when the client disconnects: stop writing, and stop spending LLM quota. Provider calls in flight are
+  // cancelled. The graph runs on to its next step, so every call it makes checks this first; its nodes fail
+  // open on the throw.
+  const abort = new AbortController();
 
   const deps: AgentDeps = {
     // Embedding failure throws (counted as a failed search) instead of falling back to mock
     // vectors: near-random context would look like a confident answer.
     search: async (query) => {
+      abort.signal.throwIfAborted();
       // The graph swallows failed searches, so record them here or an outage is invisible.
       // Code and stage only: the message can quote the query.
       let stage = "embedding";
       try {
         const { embedding } = await embedQueryCached(query);
+        abort.signal.throwIfAborted();
         stage = "database";
         const docs = useHybrid
           ? await hybridSearchDb(supabase, query, embedding, topK, filterDocumentId)
           : await vectorSearch(supabase, embedding, topK, filterDocumentId);
+        abort.signal.throwIfAborted();
         return await vectorDocsToRetrievalResults(supabase, docs);
       } catch (e) {
+        if (abort.signal.aborted) throw e;
         failedSearches++;
         const code = (e as { cause?: { code?: string } } | null)?.cause?.code;
         // Embedding errors are provider errors, so only status and code are serialized.
@@ -91,18 +100,21 @@ async function agent(req: Request) {
       }
     },
     llm: async (name, prompt) => {
+      abort.signal.throwIfAborted();
       llmCalls++;
       // 1024, not ~300: reasoning models (GROQ_MODEL=openai/gpt-oss-*) spend hidden reasoning
       // tokens first and return EMPTY content when the cap is hit (seen in UAT). Tokens are
       // billed as used, so the higher cap costs nothing on non-reasoning models.
-      const opts = { temperature: 0, maxOutputTokens: 1024 };
-      const gen = trace?.generation({ name, input: prompt, model: groqModel, modelParameters: opts });
+      const parameters = { temperature: 0, maxOutputTokens: 1024 };
+      const opts = { ...parameters, signal: abort.signal };
+      const gen = trace?.generation({ name, input: prompt, model: groqModel, modelParameters: parameters });
       try {
         const out = await generateGroq(prompt, opts);
         if (!out.trim()) throw new Error("empty completion");
         gen?.end({ output: out });
         return out;
       } catch (e) {
+        abort.signal.throwIfAborted();
         logger.warn("agent llm step: groq failed, trying gemini", { step: name, err: e });
         const out = await generateGemini(prompt, opts); // throws → graph node fails open
         gen?.end({ output: out, model: GEMINI_TEXT_MODEL });
@@ -114,8 +126,6 @@ async function agent(req: Request) {
   const started = Date.now();
   const encoder = new TextEncoder();
   const finish = deferCompletion();
-  // Set when the client disconnects: stop writing, and stop spending LLM quota.
-  const abort = new AbortController();
   let provider: string | undefined;
   let rounds = 0;
   const complete = (outcome: "completed" | "aborted" | "error") =>
@@ -126,6 +136,7 @@ async function agent(req: Request) {
       llmCalls,
       mode: wantAnswer ? "stream" : "context-only",
       ...(failedSearches > 0 && { failedSearches }),
+      ...removed,
     });
 
   const onDisconnect = () => {
@@ -160,7 +171,7 @@ async function agent(req: Request) {
         if (!final) throw new Error("agent produced no state");
 
         // Same chunk budget as one-shot RAG (topK), so A/B evals compare selection, not volume.
-        const context = selectContext(final.chunks, final.relevantIds, topK);
+        const context = fitContext(selectContext(final.chunks, final.relevantIds, topK));
         send({ type: "context", results: context });
 
         if (!wantAnswer) {
@@ -170,13 +181,26 @@ async function agent(req: Request) {
           return;
         }
 
-        const prompt = buildAnswerPrompt(question, context, history);
-        const answerOpts = { temperature: 0.3, maxOutputTokens: 3000 };
-        const { model, text, truncated } = await streamAnswer(prompt, answerOpts, groqModel, abort.signal, {
+        if (!hasText(context)) {
+          const text = failedSearches > 0 ? FIXED_ANSWERS.searchFailed : FIXED_ANSWERS.nothingFound;
+          const ms = Date.now() - started;
+          provider = "none";
+          trace?.update({ output: { text, rounds: final.round, llmCalls, ms, contextIds: [] } });
+          send({ type: "delta", text });
+          send({ type: "done", model: "none", rounds: final.round, llmCalls, ms });
+          return;
+        }
+
+        const sources = numberSources(context);
+        const prompt = buildAnswerPrompt(question, sources, history);
+        const answerOpts = { temperature: 0.3, maxOutputTokens: 3000, signal: abort.signal };
+        const answer = await streamAnswer(prompt, answerOpts, groqModel, () => answerFilterFor(sources, question), {
           delta: (t) => send({ type: "delta", text: t }),
           // Known as soon as a provider answers, so an abort mid-answer can still name it.
           provider: (m) => (provider = providerOf(m)),
         });
+        const { model, text, truncated } = answer;
+        removed = answer.removed;
         if (truncated || model === "fallback") outcome = "error";
         llmCalls++;
         trace?.generation({ name: "answer", input: prompt, model, output: text, endTime: new Date() });
@@ -189,7 +213,7 @@ async function agent(req: Request) {
       } catch (e) {
         outcome = "error";
         void reportError("agent request failed", e);
-        trace?.update({ output: { error: e instanceof Error ? e.message : String(e) } });
+        trace?.update({ output: { error: e instanceof Error ? e.name : "unknown" } }); // the message can quote content
         send({ type: "error", message: "Agent request failed" });
       } finally {
         await flushTraces();
@@ -214,22 +238,31 @@ async function agent(req: Request) {
 /**
  * Same provider order as /api/chat: groq stream → gemini stream → groq text → gemini text →
  * fixed fallback. A stream that fails *after* emitting text keeps what it sent (no restart,
- * which would duplicate text on the client) and is reported as `truncated`.
+ * which would duplicate text on the client) and is reported as `truncated`. `text` is what the client
+ * was sent, after the citation, link and metadata checks.
  */
 async function streamAnswer(
-  prompt: string,
-  opts: { temperature: number; maxOutputTokens: number },
+  prompt: LlmPrompt,
+  opts: { temperature: number; maxOutputTokens: number; signal: AbortSignal },
   groqModel: string,
-  signal: AbortSignal,
+  newFilter: () => AnswerFilter,
   on: { delta: (t: string) => void; provider: (model: string) => void }
-): Promise<{ model: string; text: string; truncated?: boolean }> {
+): Promise<{ model: string; text: string; truncated?: boolean; removed: ReturnType<typeof filterCounts> }> {
+  const { signal } = opts;
   const streams: [string, () => Promise<ReadableStream<Uint8Array>>][] = [
     [groqModel, () => openGroqChatTextStream(prompt, opts)],
     [GEMINI_TEXT_MODEL, () => openGeminiChatTextStream(prompt, opts)],
   ];
   for (const [model, open] of streams) {
     let text = "";
-    if (signal.aborted) return { model, text };
+    const filter = newFilter();
+    const emit = (t: string) => {
+      if (!t) return;
+      text += t;
+      on.delta(t);
+    };
+    const result = () => ({ model, text, removed: filterCounts(filter) });
+    if (signal.aborted) return result();
     try {
       const reader = (await open()).getReader();
       on.provider(model);
@@ -240,19 +273,16 @@ async function streamAnswer(
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        const t = dec.decode(value, { stream: true });
-        if (t) {
-          text += t;
-          on.delta(t);
-        }
+        emit(filter.push(dec.decode(value, { stream: true })));
       }
-      if (text) return { model, text };
+      if (!signal.aborted) emit(filter.push(dec.decode()) + filter.end());
+      if (text || signal.aborted) return result();
     } catch (e) {
-      if (signal.aborted) return { model, text };
+      if (signal.aborted) return result();
       if (text) {
         const failure = markProviderError(e, { provider: providerOf(model), model });
         void reportError("agent answer stream failed mid-response", failure);
-        return { model, text, truncated: true };
+        return { ...result(), truncated: true };
       }
       logger.warn("agent answer stream failed", { model, err: e });
     }
@@ -262,22 +292,24 @@ async function streamAnswer(
     [GEMINI_TEXT_MODEL, () => generateGemini(prompt, opts)],
   ];
   for (const [model, gen] of texts) {
-    if (signal.aborted) return { model, text: "" };
+    if (signal.aborted) return { model, text: "", removed: {} };
     try {
-      const text = (await gen()).trim();
+      const filter = newFilter();
+      const text = (filter.push((await gen()).trim()) + filter.end()).trim();
       if (text) {
         on.provider(model);
         on.delta(text);
-        return { model, text };
+        return { model, text, removed: filterCounts(filter) };
       }
     } catch (e) {
+      if (signal.aborted) return { model, text: "", removed: {} };
       logger.warn("agent answer generateText failed", { model, err: e });
     }
   }
   void reportError("agent: all providers failed", new Error("all providers failed"));
   on.provider("fallback");
-  on.delta(FALLBACK_TEXT);
-  return { model: "fallback", text: FALLBACK_TEXT };
+  on.delta(FIXED_ANSWERS.unavailable);
+  return { model: "fallback", text: FIXED_ANSWERS.unavailable, removed: {} };
 }
 
 export const POST = withRoute("/api/agent", agent);

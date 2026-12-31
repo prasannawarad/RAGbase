@@ -125,10 +125,12 @@ async function ingest(req: Request) {
   try {
     await stageChunks(supabase, user.id, docId, chunks.map((content, chunk_index) => ({ chunk_index, content })));
   } catch (e) {
-    void reportError("ingest: staging chunks failed", e);
     // Cascade removes any staging rows already written. If this fails too, or the process dies before it,
     // /process marks the document failed and Retry rebuilds the missing chunks.
-    const { error: cleanupError } = await supabase.from("documents").delete().eq("id", docId);
+    const { data: removed, error: cleanupError } = await supabase.from("documents").delete().eq("id", docId).select("id");
+    // Nothing left to remove: the user deleted the document while it was uploading, which is why staging failed.
+    if (!cleanupError && !removed?.length) return apiError(404, "not_found", "The document was deleted before its upload finished");
+    void reportError("ingest: staging chunks failed", e);
     if (cleanupError) void reportError("ingest: removing the half-queued document failed", cleanupError);
     return apiError(500, "internal_error", "Failed to queue chunks", devDetails(e instanceof Error ? e.message : undefined));
   }

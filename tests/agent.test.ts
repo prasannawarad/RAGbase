@@ -3,7 +3,6 @@ import { END } from "@langchain/langgraph";
 import { buildAgentGraph, nextAfterGrade, type AgentDeps, type AgentStep } from "@/lib/agent/graph";
 import {
   AGENT_LIMITS,
-  buildAnswerPrompt,
   mergeChunks,
   parseGrade,
   parsePlan,
@@ -99,19 +98,6 @@ describe("mergeChunks / selectContext / uniqueQueries", () => {
 
   it("normalizes whitespace and de-dups case-insensitively", () => {
     expect(uniqueQueries(["  A  b ", "a B", "", "c"])).toEqual(["A b", "c"]);
-  });
-});
-
-describe("buildAnswerPrompt", () => {
-  it("numbers sources in context order and keeps the metadata contract", () => {
-    const p = buildAnswerPrompt("Q?", [chunk("c3"), chunk("c1")], [{ role: "user", text: "hi" }]);
-    expect(p.indexOf("[Source 1] (from: doc.txt, chunk 3)")).toBeLessThan(p.indexOf("[Source 2] (from: doc.txt, chunk 1)"));
-    expect(p).toContain("user: hi");
-    expect(p).toContain("<metadata>");
-  });
-
-  it("states explicitly when there is no context", () => {
-    expect(buildAnswerPrompt("Q?", [])).toContain("(no relevant passages were found)");
   });
 });
 

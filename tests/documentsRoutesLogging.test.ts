@@ -80,6 +80,21 @@ const cases: Case[] = [
   ["delete all", supabase(failing), () => deleteAll(request("DELETE")), "delete all documents"],
   ["read one", supabase(failing), () => getOne(request("GET", `/${id}`), params), "load document"],
   ["delete one", supabase(failing), () => deleteOne(request("DELETE", `/${id}`), params), "delete document"],
+  [
+    "chunks: second page",
+    // The first response holds one of two rows, so the route asks for more, and that request fails.
+    (() => {
+      let requests = 0;
+      return supabase((table) =>
+        table !== "chunks" ? { data: row, error: null }
+          : requests++ === 0
+            ? { data: [{ id, content: "a", document_id: id, chunk_index: 0, word_count: 1, metadata: null }], count: 2, error: null }
+            : failing()
+      );
+    })(),
+    () => chunks(request("GET", `/${id}/chunks`), params),
+    "load chunks",
+  ],
   ["chunks", supabase(failing), () => chunks(request("GET", `/${id}/chunks`), params), "load chunks"],
 ];
 

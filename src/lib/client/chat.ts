@@ -1,26 +1,27 @@
 import { createEventDecoder, describeStep } from "@/lib/agent/events";
 import { readJsonOnce } from "@/lib/client/http";
+import type { ChatTurn } from "@/lib/client/prompts";
 import type { DocSummary } from "@/lib/client/types";
+import { parseAnswerMetadata } from "@/lib/llmSecurity/metadata";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
-type ChatApiResponse =
-  | { mode: "text"; text: string }
-  | ({ mode: "summary" } & DocSummary);
+/** What /api/chat answers from: the server loads these chunks and numbers them [Source N] in this order. */
+export type ChatQuestion = { question: string; chunkIds: string[]; history: ChatTurn[] };
 
-/** JSON responses only (e.g. document summary). RAG chat uses streaming text from /api/chat. */
-export async function fetchChatJson(prompt: string): Promise<ChatApiResponse> {
+/** Document summary: plain JSON. RAG chat uses streaming text from the same endpoint. */
+export async function fetchSummary(documentId: string): Promise<DocSummary> {
   let res: Response;
   try {
     res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ mode: "summary", documentId }),
     });
   } catch (e) {
     console.error("[API /api/chat] (JSON) network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
-  const { parsed: data, parseError } = await readJsonOnce<{ error?: string } & ChatApiResponse>(res);
+  const { parsed: data, parseError } = await readJsonOnce<{ error?: string; mode?: string } & DocSummary>(res);
   if (parseError || data === null) {
     console.error("[API /api/chat] (JSON) invalid JSON", res.status);
     throw new Error(`Chat request failed (${res.status})`);
@@ -30,11 +31,16 @@ export async function fetchChatJson(prompt: string): Promise<ChatApiResponse> {
     console.error("[API /api/chat] (JSON)", res.status, msg);
     throw new Error(msg);
   }
-  return data as ChatApiResponse;
+  if (data.mode !== "summary") throw new Error("Unexpected summary response");
+  const { mode: _mode, ...summary } = data;
+  return summary;
 }
 
 /** The part of a raw answer the user sees: the trailing metadata block is hidden, even half-written. */
 const visibleText = (raw: string) => raw.replace(/<metadata>[\s\S]*$/, "").trim();
+
+/** A response that ended without any answer text is a failure, however cleanly it closed. */
+const NO_ANSWER = "The server returned no answer. Please try again.";
 
 const DEFAULT_METADATA = `<metadata>{"confidence":"medium","sources_used":[],"key_entities":[],"follow_up_questions":[]}</metadata>`;
 
@@ -48,21 +54,25 @@ function withMetadata(raw: string, interrupted: boolean): string {
 
 /**
  * RAG chat: reads Gemini stream (text/plain) or JSON fallback ({ mode: "text", text }).
+ * Aborting `signal` stops the server's LLM call and rejects with the abort reason: cancelled is not interrupted.
  * Calls onDelta with visible text (metadata block hidden while streaming). If the stream breaks after some
- * text arrived, that text is kept and marked `interrupted`; with no text it throws.
+ * text arrived, that text is kept and marked `interrupted`; a response with no text throws, however it ended.
  */
 export async function consumeRagChatResponse(
-  prompt: string,
-  onDelta: (displayText: string) => void
+  ask: ChatQuestion,
+  onDelta: (displayText: string) => void,
+  signal?: AbortSignal
 ): Promise<{ raw: string; interrupted: boolean }> {
   let res: Response;
   try {
     res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ mode: "answer", ...ask }),
+      signal,
     });
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/chat] (stream) network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
@@ -93,12 +103,14 @@ export async function consumeRagChatResponse(
         onDelta(visibleText(raw));
       }
     } catch (e) {
+      signal?.throwIfAborted();
       console.error("[API /api/chat] stream read failed:", e);
       if (!visibleText(raw)) throw new Error(e instanceof Error ? e.message : "Chat stream interrupted");
       interrupted = true;
     } finally {
       reader.releaseLock();
     }
+    if (!visibleText(raw)) throw new Error(NO_ANSWER);
     return { raw: withMetadata(raw, interrupted), interrupted };
   }
 
@@ -108,6 +120,7 @@ export async function consumeRagChatResponse(
     throw new Error(`Invalid chat response (${res.status})`);
   }
   if (data.mode === "text" && typeof data.text === "string") {
+    if (!visibleText(data.text)) throw new Error(NO_ANSWER);
     onDelta(visibleText(data.text));
     return { raw: data.text, interrupted: false };
   }
@@ -118,11 +131,12 @@ export async function consumeRagChatResponse(
 /**
  * Agent mode: POST /api/agent streams NDJSON events (src/lib/agent/events.ts). The server owns
  * retrieval, so the chunks the answer cites arrive as a `context` event. A complete answer ends with `done`;
- * text followed by `error`, a broken connection or silence is kept and marked `interrupted`.
+ * text followed by `error`, a broken connection or silence is kept and marked `interrupted`; no text throws.
  */
 export async function consumeAgentResponse(
-  body: { question: string; topK: number; useHybrid: boolean; history: { role: "user" | "assistant"; text: string }[] },
-  on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void }
+  body: { question: string; topK: number; useHybrid: boolean; history: ChatTurn[] },
+  on: { step: (line: string) => void; context: (c: RetrievalResult[]) => void; delta: (displayText: string) => void },
+  signal?: AbortSignal
 ): Promise<{ raw: string; context: RetrievalResult[]; interrupted: boolean }> {
   let res: Response;
   try {
@@ -130,8 +144,10 @@ export async function consumeAgentResponse(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/agent] network:", e);
     throw new Error(e instanceof Error ? e.message : "Network error");
   }
@@ -168,35 +184,20 @@ export async function consumeAgentResponse(
     decoder.push(text.decode());
     decoder.end();
   } catch (e) {
+    signal?.throwIfAborted();
     console.error("[API /api/agent] stream read failed:", e);
     failure = e instanceof Error ? e.message : "Agent stream interrupted";
   } finally {
     reader.releaseLock();
   }
-  const hasText = visibleText(raw) !== "";
-  if (failure && !hasText) throw new Error(failure);
-  const interrupted = hasText && !completed;
+  if (!visibleText(raw)) throw new Error(failure ?? NO_ANSWER);
+  const interrupted = !completed;
   return { raw: withMetadata(raw, interrupted), context, interrupted };
 }
 
-// Parse streamed response into answer + metadata
-type StreamMetadata = {
-  confidence?: string;
-  sources_used?: number[];
-  key_entities?: string[];
-  follow_up_questions?: string[];
-};
-
+/** Split a finished answer into its text and its (validated) metadata block. */
 export function parseStreamedResponse(fullText: string) {
   const metaMatch = fullText.match(/<metadata>([\s\S]*?)<\/metadata>/);
   const answer = fullText.replace(/<metadata>[\s\S]*?<\/metadata>/, "").trim();
-  let metadata: StreamMetadata = {};
-  if (metaMatch) {
-    try {
-      metadata = JSON.parse(metaMatch[1].trim()) as StreamMetadata;
-    } catch {
-      /* ignore */
-    }
-  }
-  return { answer, metadata };
+  return { answer, metadata: parseAnswerMetadata(metaMatch?.[1] ?? "") };
 }

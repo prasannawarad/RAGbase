@@ -195,7 +195,7 @@ export default function PipelineView({
           <h3 style={S.cardTitle}>✨ Generation</h3>
           {[
             ["Endpoint", "POST /api/chat", "var(--primary)"],
-            ["Body", "{ prompt }", "var(--accent)"],
+            ["Body", "{ question, chunkIds }", "var(--accent)"],
             ["UI", "Live token stream", "var(--accent2)"],
             ["Secrets", "Server only", "var(--warn)"],
             ["Features", "Citations, Entities, Follow-ups", "var(--text)"],
