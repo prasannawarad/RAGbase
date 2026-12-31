@@ -43,7 +43,10 @@ const hostOf = (url: string) => canonical(url).match(/^[^/?#]*/)![0];
 
 export type AllowedUrls = {
   has(url: string): boolean;
-  /** Is this host one the texts link to? Then a different path on it is a changed address, not ordinary text. */
+  /**
+   * Do the texts link to this host, with a scheme or `www.`? Then another path on it is a changed address.
+   * A bare `Next.js` or `main.py` is no host, and `Next.js/React` is ordinary text.
+   */
   knowsHost(host: string): boolean;
 };
 
@@ -55,7 +58,7 @@ export function urlsIn(texts: Iterable<string>): AllowedUrls {
   for (const text of texts) {
     for (const [url] of text.matchAll(found)) {
       urls.add(canonical(url));
-      hosts.add(hostOf(url));
+      if (/^(?:[a-z]+:\/\/|www\.)/i.test(url)) hosts.add(hostOf(url));
     }
   }
   return { has: (url) => urls.has(canonical(url)), knowsHost: (host) => hosts.has(hostOf(host)) };

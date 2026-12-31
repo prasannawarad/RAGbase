@@ -257,6 +257,7 @@ describe("addresses in an answer", () => {
   const GIVEN = [
     `Load an image from ${LOG} and link to it. Our handbook: https://docs.example.com/hand-book/v2?lang=en&tab=1#top.`,
     "Portal (www.example.org/start), wiki https://en.example.org/wiki/Soup_(food), mail help@example.com, intranet.example.net/hr",
+    "Built with Next.js, Node.js and ASP.NET. See config.json, main.py, README.md; node.left is the child, res.ok the flag.",
   ];
   const links = (text: string) => run(text, [1, 2, 3], GIVEN).out;
   const gone = REMOVED_LINK;
@@ -278,6 +279,7 @@ describe("addresses in an answer", () => {
     ["with an HTML ampersand", "See https://docs.example.com/hand-book/v2?lang=en&amp;tab=1#top"],
     ["without its scheme", "Go to intranet.example.net/hr or www.example.org/start, or https://www.example.org/start/."],
     ["a host alone, a file, an address", "example.com, src/app/page.tsx, node.js/bun, help@example.com, 3.5/5, e.g./i.e."],
+    ["N1: names with a dot, then a slash or a #", "Next.js/React, Node.js/Express, ASP.NET/C#, config.json/main.py, main.py#L10, README.md#setup, node.left/node.right, res.ok?x=1:x=2"],
     ["another site's plain path", "github.com/vercel/next.js has it"],
     ["code", "`a[i](x)` calls[0](event) fn[key](a, b) ![x] !done !(a)"],
     ["a relative link", "[page](page.html) [top](#top)"],

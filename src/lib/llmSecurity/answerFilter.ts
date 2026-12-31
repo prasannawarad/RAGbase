@@ -274,7 +274,8 @@ function createScanner(allowed: Set<number>, urls: AllowedUrls) {
         // A second address glued to this one gets its own check, unless the texts have the two together.
         if (!urls.has(word + found)) found = found.split(GLUED_URL, 1)[0]!;
         const [tail, trailing] = splitTrailing(found);
-        const changed = /[?&#][^=]*=|%[0-9a-f]{2}/i.test(tail) || /^www\./i.test(word) || urls.knowsHost(word);
+        // Elsewhere only a path that carries data counts: losing ordinary text is worse than an address without a scheme.
+        const changed = /^\/.*?(?:\?[^=]*=|%[0-9a-f]{2})/i.test(tail) || /^www\./i.test(word) || urls.knowsHost(word);
         if (tail.length > 1 && changed && !urls.has(word + tail)) {
           dropped.links++;
           replace(found.length, trailing, "removed"); // the host alone carries nothing
