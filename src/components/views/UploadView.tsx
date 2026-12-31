@@ -149,7 +149,7 @@ export default function UploadView({ docs, settings: { chunkSize, chunkOverlap }
                 transition
               "
             >
-              <span style={{ fontSize: 18 }}>{s.icon}</span>
+              <span className="shrink-0" style={{ fontSize: 18 }}>{s.icon}</span>
               <div className="min-w-0">
                 <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-bright)", marginBottom: 2 }}>{s.title}</div>
                 <div className="break-words" style={{ fontSize: 12, color: "var(--text)", lineHeight: 1.4 }}>{s.desc}</div>

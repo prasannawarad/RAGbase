@@ -1,5 +1,6 @@
 import { S } from "@/components/styles";
 import { fileTypeIcon } from "@/components/ui";
+import { plural } from "@/lib/client/plural";
 import type { DocSummary, StoredDocument } from "@/lib/client/types";
 
 export default function DocumentRow({
@@ -27,14 +28,14 @@ export default function DocumentRow({
             {fileTypeIcon(doc.fileType)} {doc.name}
             {doc.pages && (
               <span style={{ marginLeft: 8, fontSize: 12, color: "var(--accent2)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>
-                {doc.pages} pages
+                {plural(doc.pages, "page")}
               </span>
             )}
           </h3>
           <div style={{ display: "flex", gap: "4px 12px", fontSize: 12, color: "var(--text)", flexWrap: "wrap", alignItems: "center" }}>
-            <span>{doc.charCount.toLocaleString()} chars</span>
-            <span>{doc.wordCount.toLocaleString()} words</span>
-            <span>{doc.chunks} chunks</span>
+            <span>{plural(doc.charCount, "char")}</span>
+            <span>{plural(doc.wordCount, "word")}</span>
+            <span>{plural(doc.chunks, "chunk")}</span>
             {doc.status && doc.status !== "indexed" && (
               <>
                 {doc.status === "failed" ? (

@@ -11,6 +11,7 @@ import {
   type IngestProgress,
 } from "@/lib/client/ingest";
 import { extractPDFText } from "@/lib/client/pdf";
+import { plural } from "@/lib/client/plural";
 import type { ProcessLogEntry } from "@/lib/client/types";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import type { RetrievalSettings } from "@/hooks/useRetrievalSettings";
@@ -169,14 +170,14 @@ export function useIngestion({
         setStopState(i < chunked.length - 1 ? "possible" : "none");
         const avgChunkSize = chunks.length ? Math.round(chunks.reduce((s, c) => s + c.length, 0) / chunks.length) : 0;
         addLog(
-          `Chunked "${doc.name}": ${chunks.length} chunks (avg ${avgChunkSize} chars)` +
-            (doc.pages ? ` · ${doc.pages} pages` : "")
+          `Chunked "${doc.name}": ${plural(chunks.length, "chunk")} (avg ${avgChunkSize} chars)` +
+            (doc.pages ? ` · ${plural(doc.pages, "page")}` : "")
         );
         const position = chunked.length > 1 ? `File ${i + 1} of ${chunked.length}: ` : "";
-        const queueing = `${position}Queueing "${doc.name}" (${chunks.length} chunks)...`;
+        const queueing = `${position}Queueing "${doc.name}" (${plural(chunks.length, "chunk")})...`;
         setStep(queueing);
         setProgress(percent(processedChunks));
-        addLog(`POST /api/ingest — queueing ${chunks.length} chunks`);
+        addLog(`POST /api/ingest — queueing ${plural(chunks.length, "chunk")}`);
 
         let waiting = false;
         const { document, duplicate } = await queueDocument(
@@ -224,10 +225,10 @@ export function useIngestion({
         finish();
         return;
       }
-      addLog(`Saved to Supabase — ${created} document(s), ${processedChunks} chunks`);
+      addLog(`Saved to Supabase — ${plural(created, "document")}, ${plural(processedChunks, "chunk")}`);
       setProgress(100);
       setStep("Pipeline complete!");
-      addLog(`Knowledge base ready: ${list.totalChunks} chunks in database`);
+      addLog(`Knowledge base ready: ${plural(list.totalChunks, "chunk")} in database`);
 
       setTimeout(() => {
         onComplete();

@@ -5,6 +5,7 @@ import ChatMessageItem from "@/components/views/ChatMessageItem";
 import SourcesDrawer from "@/components/views/SourcesDrawer";
 import type { ChatState } from "@/hooks/useChat";
 import type { DocumentsState } from "@/hooks/useDocuments";
+import { plural } from "@/lib/client/plural";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
 export default function ChatView({
@@ -33,7 +34,7 @@ export default function ChatView({
         <div className="min-w-0">
           <ViewTitle>Knowledge Q&A</ViewTitle>
           <div className="flex flex-wrap items-center gap-2" style={{ marginTop: 2 }}>
-            <p className="text-sm text-[var(--text)] md:text-base">{docs.totalDocuments} docs · {docs.totalChunks} chunks</p>
+            <p className="text-sm text-[var(--text)] md:text-base">{plural(docs.totalDocuments, "doc")} · {plural(docs.totalChunks, "chunk")}</p>
             <SearchModeBadge mode={useHybridSearch ? "hybrid" : "vector"} />
             <span style={{ fontSize: 12, color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>⟳ Streaming</span>
           </div>

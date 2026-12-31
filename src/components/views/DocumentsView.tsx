@@ -7,6 +7,7 @@ import DocumentRow from "@/components/views/DocumentRow";
 import type { DocSummariesState } from "@/hooks/useDocSummaries";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import { takeFiles } from "@/lib/client/files";
+import { plural } from "@/lib/client/plural";
 
 export default function DocumentsView({ docs, summaries, uploading, onFiles, onPaste, onRetry, onRemove, onClearAll }: {
   docs: DocumentsState;
@@ -25,7 +26,7 @@ export default function DocumentsView({ docs, summaries, uploading, onFiles, onP
         <div>
           <ViewTitle>Knowledge Base</ViewTitle>
           <p className="text-sm text-[var(--text)] md:text-base">
-            {docs.totalDocuments} documents · {docs.totalChunks} vectors ·{" "}
+            {plural(docs.totalDocuments, "document")} · {plural(docs.totalChunks, "vector")} ·{" "}
             <span style={{ color: docs.synced ? "var(--accent)" : "var(--text)" }}>
               {docs.synced ? "✓ persisted" : "not saved"}
             </span>
