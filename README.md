@@ -1,6 +1,6 @@
 # 🚀 RAGBase
 
-> A production-grade Retrieval-Augmented Generation (RAG) platform with hybrid search (BM25 + vector), streaming AI responses, and Supabase-backed persistence.
+> A Retrieval-Augmented Generation (RAG) app with hybrid search (keyword + vector), streaming AI responses, and per-user data isolation on Supabase.
 
 ---
 
@@ -14,45 +14,39 @@
 
 RAGBase is a full-stack document intelligence system that lets you:
 
-* Upload documents (PDF, TXT, MD, CSV)
+* Upload documents (PDF, TXT, MD, CSV) or paste text
 * Convert them into vector embeddings
-* Store them in a persistent vector database
+* Store them in Postgres with pgvector
 * Retrieve relevant context using hybrid search
 * Generate streaming AI responses with source attribution
-
-This project is designed to reflect **real-world RAG system architecture**, not just a demo.
 
 ---
 
 ## 🎯 Why this project
 
-Most RAG examples rely only on vector search and client-side logic.
+Most RAG examples rely only on vector search and client-side logic. RAGBase adds the parts around that:
 
-RAGBase implements a **production-style pipeline**:
-
-* Server-side embedding generation (Gemini)
-* Hybrid retrieval (BM25 + vector + RRF)
-* Streaming LLM responses via Groq with automatic Gemini fallback
-* Persistent vector storage (pgvector)
-* Source attribution with chunk-level inspection
-
-This makes it closer to systems like **Perplexity, Glean, or enterprise knowledge assistants**.
+* Server-side embeddings and retrieval, with both search modes running on database indexes
+* Per-user isolation enforced by Row Level Security
+* Resumable ingestion and a streaming LLM fallback chain
+* A retrieval eval harness, structured logs and a runbook
 
 ---
 
 ## ✨ Features
 
-* 📄 Multi-format document upload (PDF, TXT, MD, CSV)
+* 📄 Multi-format upload with resumable embedding and Retry on failure
 * ✂️ Sentence-aware chunking with overlap
-* 🧠 Server-side embeddings (Gemini `gemini-embedding-001`, 768-dim)
-* 🔍 Hybrid search (BM25 + vector similarity + RRF)
-* ⚡ Streaming AI responses via Groq (SSE) with Gemini fallback
-* 📚 Source attribution (document + chunk-level) with **clickable** `[Source N]` citations
-* 🧾 Sources drawer (right panel) + **Esc to close** + keyboard focus trap
-* 🗂 Chunk inspector (browse + semantic search)
+* 🔍 Vector search (HNSW) or hybrid search (vector + Postgres full-text, fused with RRF)
+* 🔁 Optional query rewrite and LLM rerank
+* 🤖 Optional agent mode (LangGraph corrective RAG), off by default
+* ⚡ Streaming answers from Groq, with Gemini fallback
+* 📚 Source attribution with `[Source N]` citations and a sources drawer (Esc closes, focus is trapped)
+* 🗂 Paginated document list and a chunk inspector (browse + search)
 * 📊 Analytics dashboard (chunks per document, confidence distribution)
-* 💾 Supabase persistence (Postgres + pgvector)
-* 🛡 Multi-level fallback for both embeddings and chat generation
+* 🔐 Email or guest sign-in, nonce Content-Security-Policy, rate limits and daily budgets
+* 🔭 Structured logs, `/api/health`, optional Langfuse tracing and Sentry error reporting
+* ⚠️ A visible notice when search falls back to mock embeddings or an answer is cut off
 
 ---
 
@@ -62,14 +56,16 @@ This makes it closer to systems like **Perplexity, Glean, or enterprise knowledg
 | ----- | ---------- |
 | Frontend | Next.js 15 (App Router), React 19, TypeScript |
 | Backend | Next.js API routes (Node runtime) |
-| Database | Supabase (PostgreSQL + pgvector) |
-| Embeddings | Google Gemini (`gemini-embedding-001`) |
-| LLM (primary) | Groq (`llama-3.3-70b-versatile`) |
-| LLM (fallback) | Google Gemini (`gemini-2.0-flash`) |
-| Search | BM25 + vector similarity + RRF |
+| Database / Auth | Supabase (PostgreSQL + pgvector, Supabase Auth) |
+| Embeddings | Google Gemini (`gemini-embedding-001`, 768-dim) |
+| LLM (primary) | Groq (`llama-3.3-70b-versatile`, override with `GROQ_MODEL`) |
+| LLM (fallback) | Google Gemini (`gemini-2.5-flash-lite`) |
+| Agent | LangGraph JS |
+| Cache / limits | Upstash Redis (optional) |
 | Styling | Tailwind CSS |
 | Charts | Recharts |
-| Typography | `next/font` (Outfit + JetBrains Mono) |
+| Typography | `next/font/local` (Instrument Sans, Fraunces, JetBrains Mono) |
+| Tests / CI | Vitest, SQL assertion suites, GitHub Actions |
 
 ---
 
@@ -78,22 +74,18 @@ This makes it closer to systems like **Perplexity, Glean, or enterprise knowledg
 ### Ingest Pipeline
 
 ```text
-Client → chunk → /api/ingest → embed (Gemini, server-side) → Supabase (documents + chunks)
+Client: chunk → /api/ingest (store text) → /api/ingest/:id/process (embed in batches, repeat) → chunks
 ```
 
-* Documents are chunked client-side (sentence-aware, configurable size and overlap)
-* `/api/ingest` generates 768-dim embeddings via Gemini server-side
-* Data is stored in Supabase with pgvector
+* Documents are chunked in the browser (sentence-aware, configurable size and overlap)
+* The server stores the chunk text, then embeds it in small batches; a reload resumes where it stopped
+* Uploading the same text twice does not spend embedding quota again
 
 ### Retrieval Pipeline
 
 ```text
-Client → /api/retrieve → embed query (Gemini) → BM25 + vector → RRF → results
+Client → /api/retrieve → embed query (Gemini) → vector (+ full-text, RRF) in Postgres → results
 ```
-
-* Query is embedded on the server
-* BM25 keyword scores and vector similarity scores are combined via RRF
-* Optional per-document filtering for chunk inspector
 
 ### Chat Pipeline
 
@@ -101,21 +93,16 @@ Client → /api/retrieve → embed query (Gemini) → BM25 + vector → RRF → 
 /api/chat: Groq stream → Gemini stream → Groq text → Gemini text → fallback
 ```
 
-* Context is built from retrieved chunks and injected into the prompt
-* Responses stream token-by-token when streaming succeeds
-* Automatic fallback chain if a provider is down or rate-limited
-
 ---
 
 ## 🧩 Key Design Decisions
 
-* **Groq as primary LLM** — fast inference; failover to Gemini when needed
-* **Gemini as LLM fallback** — automatic backup if Groq quota or availability fails
-* **Gemini for embeddings** — `gemini-embedding-001` (truncated to 768 dims, L2-normalized) produces vectors matching the pgvector schema
-* **Server-side embeddings** — consistency, security, centralized control
-* **Hybrid search (BM25 + vector)** — better recall than pure vector search
-* **Reciprocal Rank Fusion (RRF)** — balances lexical and semantic ranking
-* **Supabase Auth + Row Level Security** — per-user data isolation; ingestion and RPC-based retrieval run as the signed-in user
+* **Groq primary, Gemini fallback** — fast inference with a second provider when it fails
+* **Search inside Postgres** — HNSW and full-text indexes, so the API server never loads the whole corpus
+* **Row Level Security** — the database refuses cross-user access even if the app has a bug
+* **Ingestion as a state machine** — resumable without a queue service
+
+Each decision, its alternatives and the known limitations are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
@@ -124,65 +111,62 @@ Client → /api/retrieve → embed query (Gemini) → BM25 + vector → RRF → 
 ```text
 src/
 ├── app/
-│   ├── api/
-│   │   ├── chat/
-│   │   ├── ingest/
-│   │   ├── retrieve/
-│   │   ├── documents/
-│   │   └── embed/
+│   ├── api/            ← chat, agent, retrieve, embed, ingest, documents, health
 │   ├── login/          ← email/password + guest sign-in
 │   ├── auth/           ← email-confirm callback, sign-out
+│   ├── fonts/
 │   ├── layout.tsx
 │   └── page.tsx
-├── components/
-│   └── RAGBase.tsx
-└── lib/
-    ├── gemini.ts       ← embeddings + Gemini text/stream fallback
-    ├── groq.ts         ← primary LLM + streaming
-    ├── search.ts       ← vector + hybrid search via indexed SQL RPCs (RRF)
-    ├── auth.ts         ← requireUser(): cookie or Bearer → user-scoped client
-    ├── apiGuard.ts     ← origin check + rate limit
-    ├── api/            ← zod request schemas, error contract, body parsing
-    ├── chunker.ts
-    ├── bm25.ts
-    ├── tokenizer.ts
-    ├── embedFallback.ts
-    └── supabase/
-        ├── client.ts
-        ├── request.ts
-        └── env.ts
-src/middleware.ts       ← session refresh + login redirect
+├── components/         ← RAGBase.tsx (shell), views/, shared UI
+├── hooks/              ← state and API calls for the views
+├── lib/
+│   ├── agent/          ← LangGraph graph, prompts, stream events
+│   ├── api/            ← request schemas, error contract, document queries
+│   ├── client/         ← browser-side API clients, PDF extraction
+│   ├── security/       ← CSP, cookie flags, auth timeouts
+│   ├── supabase/
+│   └── …               ← search, chunker, ingest worker, providers, rate limit, cache, logger
+├── instrumentation.ts
+└── middleware.ts       ← session refresh, login redirect, CSP
+scripts/                ← eval, eval seed, re-embed, local Supabase wrapper, SQL tests
+supabase/               ← config.toml, migrations/ (001–009), tests/
 tests/                  ← Vitest unit tests
-docs/ARCHITECTURE.md    ← architecture + decision log
-supabase/
-└── migrations/
-    ├── 001_ragbase_pgvector.sql
-    ├── 002_fix_documents_schema.sql
-    ├── 003_documents_full_insert_contract.sql
-    ├── 004_grants_postgrest_reload.sql
-    ├── 005_auth_tenancy.sql
-    ├── 006_search_indexes.sql
-    └── 007_background_ingestion.sql
+evals/                  ← eval harness docs and a fictional corpus
+docs/                   ← ARCHITECTURE.md, RUNBOOK.md
+Dockerfile, docker-compose.yml
 ```
 
 ---
 
 ## ⚙️ Setup
 
-### 1. Clone
+You need Node.js 22 (the version CI and Docker use), a Gemini key and a Groq key:
+[Gemini](https://aistudio.google.com/app/apikey), [Groq](https://console.groq.com/keys).
 
 ```bash
 git clone https://github.com/prasannawarad/RAGbase.git
 cd RAGbase
-```
-
-### 2. Install dependencies
-
-```bash
 npm install
 ```
 
-### 3. Environment variables
+### Option A: local Supabase (needs Docker)
+
+Put the two LLM keys in `.env.local`:
+
+```env
+GEMINI_API_KEY=your_gemini_key
+GROQ_API_KEY=your_groq_key
+```
+
+```bash
+npm run db:start     # starts Postgres, PostgREST and Auth, and applies all migrations
+npm run dev:local    # http://localhost:3000, pointed at the local stack
+```
+
+`npm run local -- <command>` runs any command against that stack, `npm run db:test` checks Row Level Security,
+and `npm run db:stop` stops it. A production container: see [`docs/RUNBOOK.md`](docs/RUNBOOK.md).
+
+### Option B: hosted Supabase
 
 Create `.env.local` (see `.env.example` for every variable):
 
@@ -193,45 +177,37 @@ NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
 ```
 
-Optional: add `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (free [Upstash](https://console.upstash.com) Redis) for shared rate limiting and caching; without them the app uses an in-memory limiter and no cache.
-
-`SUPABASE_SERVICE_ROLE_KEY` is only needed for the admin script `npm run reembed`; the app itself runs as the signed-in user under Row Level Security.
-
-Get your keys:
-
-* **Gemini:** [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
-* **Groq:** [console.groq.com/keys](https://console.groq.com/keys)
-* **Supabase:** Project Settings → API
-
-### 4. Supabase setup
-
-In the Supabase **SQL Editor**, run the migrations **in order**:
-
-1. `supabase/migrations/001_ragbase_pgvector.sql` — core schema, pgvector, RPCs 
-2. `supabase/migrations/002_fix_documents_schema.sql`
-3. `supabase/migrations/003_documents_full_insert_contract.sql`
-4. `supabase/migrations/004_grants_postgrest_reload.sql`
-5. `supabase/migrations/005_auth_tenancy.sql` — per-user ownership + Row Level Security
-6. `supabase/migrations/006_search_indexes.sql` — HNSW + full-text indexes, indexed hybrid search (`match_chunks`, `hybrid_search_chunks`)
-7. `supabase/migrations/007_background_ingestion.sql` — resumable ingestion (staging table, claim function, dedup)
-
-Migration 001 enables `vector` and creates `documents` and `chunks` (768-dim). Run all seven in sequence. Then enable **Authentication → Allow anonymous sign-ins** if you want the "Continue as guest" button. Existing data needs a one-time backfill — see `docs/ARCHITECTURE.md` §7. Design decisions are logged in `docs/ARCHITECTURE.md`.
-
-### 5. Run locally
+In the Supabase **SQL Editor**, run every file in `supabase/migrations/` **in order**, `001` to `009`. Enable
+**Authentication → Allow anonymous sign-ins** for the "Continue as guest" button. Existing data from before
+authentication needs a one-time backfill: see [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §2. Then:
 
 ```bash
 npm run dev
 ```
 
-Open: [http://localhost:3000](http://localhost:3000)
+Optional: `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (shared rate limits and caching), Langfuse keys
+(tracing), `SENTRY_DSN` (error reporting). `SUPABASE_SERVICE_ROLE_KEY` is only needed for `npm run reembed`.
+
+---
+
+## ✅ Tests and Evals
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+```
+
+CI runs these and a build, and applies the migrations to a scratch Postgres to run the SQL assertions.
+Retrieval and answer quality are measured separately: see [`evals/README.md`](evals/README.md).
 
 ---
 
 ## 🚀 Deployment (Vercel)
 
-1. Push to GitHub
-2. Import the repo at [vercel.com](https://vercel.com)
-3. Add the same four environment variables in project settings
+1. Apply any new migrations to the Supabase project first
+2. Push to GitHub and import the repo at [vercel.com](https://vercel.com)
+3. Add the environment variables in project settings
 4. Deploy
 
 ```bash
@@ -239,53 +215,33 @@ npm run build
 npm start
 ```
 
+A production build served outside Vercel (including on localhost) needs `ALLOWED_ORIGINS` set to the exact
+origin in the browser, for example `http://localhost:3000`.
+
 **Live:** [https://ragbase.prasannawarad.com](https://ragbase.prasannawarad.com) | [https://ragbase-gamma.vercel.app](https://ragbase-gamma.vercel.app)
 
 ---
 
 ## 🧪 Dev Notes
 
-* If the dev server misbehaves, clear the Next.js cache:
-
-  ```bash
-  rm -rf .next
-  # or
-  npm run dev:clean
-  ```
-
-* If you ever see runtime errors like:
-  - `Cannot find module './611.js'` (or similar) from `.next/server/webpack-runtime.js`
-  
-  it means your local `.next` output is out of sync. Fix with:
-  
-  ```bash
-  rm -rf .next
-  npm run dev
-  ```
-
-* Supabase must have the **pgvector** extension enabled (migration 001 handles this)
-* Chat streaming falls back to JSON if streaming fails
+* Don't run `npm run build` while the dev server is running; both write `.next` and pages lose their CSS
+* If the dev server misbehaves or reports a missing chunk module, run `npm run dev:clean`
+* If the hosted app shows chunk-missing errors after a large change, use "Clear cache and redeploy" in Vercel
 * Never put `SUPABASE_SERVICE_ROLE_KEY` in `NEXT_PUBLIC_*` variables
-
-### Vercel deploy troubleshooting
-
-If the hosted app ever shows chunk-missing errors after a large change, redeploy with a clean build cache (“Clear cache and redeploy” in Vercel UI).
 
 ---
 
 ## 🔮 Future Improvements
 
-* Authentication (multi-user support)
-* LLM reranking for retrieval quality
-* Background ingestion jobs (large document support)
-* Vector index optimization (IVFFLAT / HNSW)
-* Observability and query analytics
+* LLM security and governance: prompt-injection defence, PII handling, output checks
+* A queue to drive ingestion when the browser is closed
+* Browser end-to-end tests
 
 ---
 
 ## 📄 Resume Summary
 
-Built a production-grade RAG system with hybrid retrieval (BM25 + vector + RRF), server-side Gemini embedding pipelines, and real-time streaming LLM responses using Groq and Next.js, backed by Supabase pgvector.
+Built a RAG system with hybrid retrieval (pgvector HNSW + Postgres full-text + RRF), resumable server-side Gemini embedding, streaming LLM responses with provider fallback (Groq, Gemini), and Row Level Security tenancy, using Next.js and Supabase.
 
 ---
 

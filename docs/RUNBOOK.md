@@ -191,11 +191,13 @@ Run in the SQL editor (local: `docker exec -i supabase_db_ragbase psql -U postgr
 
 ```sql
 select id, name, status, chunks_done, chunk_count, error, updated_at
-  from public.documents where status <> 'indexed' order by updated_at;
+  from public.documents where status <> 'indexed' or chunks_done < chunk_count order by updated_at;
 
 select document_id, count(*) as staged, max(attempts) as max_attempts, max(claimed_at) as last_claim
   from public.ingest_chunks group by 1;
 ```
+
+A row stored as `indexed` with `chunks_done < chunk_count` has chunks missing; the app shows it as failed.
 
 - `failed`: fix the cause in `error` (usually the Gemini key or quota), then press **Retry** in the UI
   (or `POST /api/ingest/<id>/process?retry=1` as the owner). Retry resets the attempt counters.

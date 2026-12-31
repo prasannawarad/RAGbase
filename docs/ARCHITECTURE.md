@@ -6,13 +6,15 @@ an **Override** slot for you to disagree in writing. Decisions below were made b
 (Claude's recommendation) — read each one, and if you'd choose differently, write it in the
 Override line and say so; the code is small enough to change.
 
-Status legend: ✅ built and verified · 🧪 built, needs your Supabase steps · 📋 planned (not built).
+Status legend: ✅ built and verified (unit tests, plus a local Supabase stack or a browser where it matters) ·
+🧪 built, but not yet run against the real service · 📋 planned (not built).
+"Verified" never means the hosted Supabase project or the Vercel deployment: neither has been checked with this code.
 
 ## 1. Target architecture
 
 ```mermaid
 flowchart LR
-  B[Browser<br/>React client + Supabase JS] -->|cookie session| MW[Next.js middleware<br/>refresh session, redirect to /login]
+  B[Browser<br/>React client + Supabase JS] -->|cookie session| MW[Next.js middleware<br/>session, redirect to /login, CSP nonce]
   MW --> R[API route handlers]
   CLI[CLI tools e.g. npm run eval] -->|Bearer token| R
   R -->|1 guardRequest<br/>origin + rate limit| R
@@ -23,6 +25,7 @@ flowchart LR
   B -->|poll /api/ingest/id/process| R
   R --> LLM[Groq / Gemini<br/>fallback chain]
   R -.->|optional| LF[Langfuse tracing]
+  R -.->|optional| SE[Sentry error events]
 ```
 
 Request path through a data route, in order — each layer rejects early and cheaply:
@@ -35,6 +38,10 @@ Request path through a data route, in order — each layer rejects early and che
 | 4 | Body size cap, JSON parse, schema validation | 413 / 400 | `src/lib/api/http.ts`, `schemas.ts` |
 | 5 | Row Level Security in the database | empty result / RLS error | `supabase/migrations/005_auth_tenancy.sql` |
 
+The two `GET /api/documents` routes and the chunks route skip layers 1 and 3 (authenticated, not rate-limited);
+the two delete routes skip layer 3. Every API route is also wrapped in `withRoute` (request id and one completion
+line, D6.2).
+
 Layer 5 is the one that matters most: even if layers 2–4 had a bug, a user's queries physically
 cannot return another user's rows.
 
@@ -43,17 +50,18 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 
 ## 2. Build stages
 
-| Stage | Scope | Status |
-|---|---|---|
-| 0 | Contracts, size caps, error format, test runner, CI | ✅ |
-| 1 | Auth (Supabase), tenancy, RLS | 🧪 code done; needs migration 005 + dashboard steps |
-| 2 | HNSW index, indexed hybrid search, migrations | 🧪 code done; needs migration 006 |
-| 3 | Redis rate limiting + caching | 🧪 code done; works without Redis, needs Upstash credentials to take effect |
-| 4 | Resumable background ingestion | 🧪 code done; needs migration 007 |
-| 5 | Connection security (headers, CSP, CORS, cookie flags) | 📋 |
-| 6 | Observability (structured logs, Sentry, health) | 📋 |
-| 7 | Frontend split, Docker, environments, runbook | 📋 |
-| Later | LLM security & governance (prompt injection, PII, output checks) | 📋 |
+| Stage | Scope | Status | Decisions |
+|---|---|---|---|
+| 0 | Contracts, size caps, error format, test runner, CI | ✅ | §3 |
+| 1 | Auth (Supabase), tenancy, RLS | ✅ local · hosted needs migration 005 + dashboard steps | §4 |
+| 2 | HNSW index, indexed hybrid search, migrations | ✅ local · hosted needs migration 006 | §5 |
+| 3 | Redis rate limiting + caching | 🧪 tested with mocks only, never against a real Upstash database | §5b |
+| 4 | Resumable background ingestion | ✅ local · hosted needs migrations 007 and 009 | §5c |
+| 4b | Agentic RAG (`/api/agent`), off by default | ✅ | §5d |
+| 5 | Connection security: CSP, headers, origin check, cookies, auth outages | ✅ local | §5e |
+| 6 | Observability: structured logs, error reporting, health | ✅ (Sentry against a stub only) | §5f |
+| 7 | Frontend split, pagination, Docker, local Supabase, SQL in CI, runbook | ✅ local (the new CI database job has not run on GitHub yet) | §5g |
+| Later | LLM security & governance (prompt injection, PII, output checks) | 📋 | |
 
 ## 3. Decisions — Stage 0: contracts & safety net
 
@@ -88,7 +96,7 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 
 ### D0.4 Test runner & CI
 - **Options:** Jest · Vitest · node:test
-- **Chosen:** Vitest + GitHub Actions (lint → typecheck → test → build)
+- **Chosen:** Vitest + GitHub Actions (lint → typecheck → test → build; a second job tests the SQL, D7.5)
 - **Why:** Vitest runs TypeScript and the `@/` alias with almost no config and is fast. Tests target
   pure logic and the security-relevant seams (validators, rate limiter, auth gate, search mappers) —
   not the LLM, which is covered by `npm run eval`. Evals stay manual: they cost free-tier tokens, so
@@ -112,9 +120,9 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 ### D1.2 Session transport
 - **Options:** JWT in localStorage · httpOnly-style cookies via `@supabase/ssr` · server-side session store
 - **Chosen:** cookie sessions (`@supabase/ssr`) + `Authorization: Bearer` for CLI clients
-- **Why:** cookies work for server-rendered redirects (middleware) and aren't readable by page scripts
-  the way localStorage is. Bearer support exists because `npm run eval` has no browser. Both paths end
-  in the same user-scoped client.
+- **Why:** cookies reach the server, so the middleware can redirect and API routes can act as the user.
+  They are **not** `httpOnly`: page scripts can read them, much like localStorage (D5.4). Bearer support
+  exists because `npm run eval` has no browser. Both paths end in the same user-scoped client.
 - **Override:** _______________________
 
 ### D1.3 Where tenant isolation is enforced
@@ -161,6 +169,8 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 - **Why:** the old path downloaded **every chunk's text and a full distance ordering** to the API server on
   every query — cost grew linearly with the corpus. Now only ~200 candidates are touched, using indexes,
   inside the database. An external engine would be one more service to run for a portfolio-scale app.
+- **Measured** (local stack, real embeddings, the 20-question fixture corpus, 17 of them scored): vector
+  coverage 0.94 / MRR 0.82, hybrid 1.00 / 0.85 at top 5. Too small a corpus to generalise from.
 - **Behaviour change to know about:** the keyword leg is Postgres `ts_rank_cd`, not literal BM25. The
   response field is still called `bm25Score` so the UI contract is unchanged. Retrieval quality may move
   — **re-run `npm run eval -- --mode both` before and after applying migration 006** and compare.
@@ -173,7 +183,8 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 - **Chosen:** keep numbered SQL files in `supabase/migrations/`, written to be **idempotent**; apply with
   the SQL editor now, `supabase db push` later. 005/006 were tested end to end on a scratch Postgres.
 - **Why:** 002–004 were repair patches to 001, which is what un-versioned dashboard edits produce. Numbered,
-  re-runnable files are the minimum for repeatable environments; adopting the CLI is a Stage 7 task.
+  re-runnable files are the minimum for repeatable environments. The Supabase CLI now applies them to the
+  local stack (D7.4); the hosted project still uses the SQL editor.
 - **Override:** _______________________
 
 ## 5b. Decisions — Stage 3: rate limiting & caching
@@ -204,7 +215,8 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
   the cache treats it as a miss. Never "allow everything", never "fail the request".
 - **Why:** `@upstash/ratelimit` by default *allows* the request after a 5 s timeout, which would silently
   turn limiting off whenever Redis is slow — so its timeout is disabled and ours falls back to the
-  in-memory limiter (a weaker but still real limit). A cache outage should cost latency, not correctness.
+  in-memory limiter (a per-instance fixed window: weaker but still a limit). A cache outage should cost
+  latency, not correctness.
 - **Verified by tests:** erroring Redis, hung Redis, and no Redis at all.
 - **Override:** _______________________
 
@@ -215,7 +227,7 @@ Contracts: every route's request schema lives in `src/lib/api/schemas.ts`; every
 | Full retrieval response (incl. rewrite + rerank) | `ret:v1:<user>:<generation>:<sha256(request)>` | 5 min | A hit skips embedding, DB search **and** the LLM rerank/rewrite tokens. Per-user key — results are tenant data. |
 
 Not cached: **chat answers** (LLM output; belongs with the later LLM-governance work), **document lists**
-(they carry every document's full text — too large for Redis REST payloads; fix is pagination), and
+(they change while documents ingest, and are now one paged query without full text, D7.2), and
 **ingest-time chunk embeddings** (unique text, no reuse).
 - **Guards:** a response built from the *mock embedding fallback* is never cached (it would stay near-random
   for the whole TTL after Gemini recovers). The embedding key includes the model + dimensions, so changing
@@ -290,6 +302,10 @@ sequenceDiagram
 - **Why:** two tabs (or a retry plus a resume) can call `process` at once. `SKIP LOCKED` gives each caller *different* rows
   without blocking; holding a row lock for the length of a Gemini call would stall everyone; the upsert makes a crash between
   "write chunks" and "delete staging" harmless.
+- **Fixed in 009:** 007 claimed with `UPDATE … WHERE id IN (SELECT … LIMIT n FOR UPDATE SKIP LOCKED)`, which some
+  query plans re-run, so one call could claim the whole document. 009 selects the rows in a `MATERIALIZED` CTE,
+  which is evaluated once. *Interview:* "My test passed by eye and failed as an assertion once table statistics
+  changed; I forced the plan to pin it."
 - **Verified:** on a real Postgres with two concurrent sessions — A claimed rows 0–4 and, while A still held its transaction,
   B claimed 5–9 in 50 ms; expired leases are re-claimable; chunk rewrite yields one row (`supabase/tests/ingest_claim.sql`).
 - **Override:** _______________________
@@ -304,7 +320,7 @@ sequenceDiagram
 
 ### D4.5 ⚠ Behaviour change — no silent mock embeddings at ingest
 - **What changed:** the old ingest path swallowed any Gemini error and stored deterministic **mock vectors**. The worker now
-  retries and then fails the document instead. The mock fallback is still used for *query* embeddings, and ingest can opt back in
+  retries and then fails the document instead. The mock fallback is still used for *query* embeddings (labelled as degraded, D6.6), and ingest can opt back in
   with `ALLOW_MOCK_EMBEDDINGS=true` (offline demos).
 - **Why this deviates from "keep fallback chains intact":** a mock vector written to the database is permanent — retrieval for
   that document is near-random until a full `npm run reembed`, and nothing signals it. A visible `failed` state plus Retry is
@@ -316,7 +332,28 @@ sequenceDiagram
   document (`duplicate: true`) and spends no embedding quota; a race between two identical uploads is settled by the unique index.
 - **Override:** _______________________
 
-## 5d. Decisions — Stage 5: agentic RAG (`/api/agent`)
+### D4.7 When is a document finished?
+- **Options:** nothing left in staging · stored chunk count has reached `chunk_count`
+- **Chosen:** the count (and nothing staged). If chunks are missing with nothing staged and no progress for 2 minutes,
+  the upload died while staging and the document is `failed`. **Retry** rebuilds only the missing chunks from
+  `documents.raw_text`. A row stored as `indexed` with `chunks_done < chunk_count` is shown as failed.
+- **Why:** an empty queue can mean "finished" or "never filled". Under the first rule, a process call that ran
+  during a large upload marked the document indexed with no vectors.
+- **Constraint:** `raw_text` is the chunks joined by a blank line, so rebuilding relies on no chunk containing one.
+  The app's chunker guarantees that. For another API client's chunks that do, Retry asks for a re-upload.
+- **Interview answer:** "Status is derived from a count, not from the absence of work."
+- **Override:** _______________________
+
+### D4.8 Sentence splitting
+- **Options:** `Intl.Segmenter` or a library · an abbreviation list · break only where there is whitespace
+- **Chosen:** a sentence ends at a newline, or at `.!?` followed by whitespace. Runs over 3,500 characters with no
+  break are wrapped or cut.
+- **Why:** the old rule rejoined pieces with a space and stored "99.5" as "99. 5". A wrong break after "Dr." only
+  moves a chunk boundary; it cannot change the text.
+- **Interview answer:** "My chunker rewrote decimals and URLs, so 'never alter the text' became a tested property."
+- **Override:** _______________________
+
+## 5d. Decisions — agentic RAG (`/api/agent`)
 
 ```mermaid
 flowchart LR
@@ -327,7 +364,7 @@ flowchart LR
   G -- otherwise --> A[answer: streamed, topK graded chunks]
 ```
 
-### D5.1 New route, not a rewrite of `/api/chat`
+### D4b.1 New route, not a rewrite of `/api/chat`
 - **Chosen:** `POST /api/agent` (body: the *question*; server owns retrieval and every prompt). `/api/chat` and the one-shot
   UI path are unchanged; the UI's **Agent mode** toggle is off by default.
 - **Why:** `/api/chat` receives a prompt the browser already built — an agent that decides *what to retrieve next* has to run
@@ -335,7 +372,7 @@ flowchart LR
   Same rule as rerank/rewrite in Phase 2: default on only after evals show a gain.
 - **Override:** _______________________
 
-### D5.2 Corrective RAG with hard bounds, not a free ReAct loop
+### D4b.2 Corrective RAG with hard bounds, not a free ReAct loop
 - **Chosen:** fixed graph `plan → retrieve → grade → (one follow-up retrieve) → answer` in LangGraph JS (`src/lib/agent/graph.ts`).
   Caps: 3 queries/round, 2 rounds, 12 graded previews (400 chars). Worst case 4 LLM calls + answer; typical 2 + answer. A
   follow-up that repeats a searched query, or a round that adds no new chunks, ends the loop without another LLM call.
@@ -346,36 +383,220 @@ flowchart LR
 - **Fair A/B:** the answer gets at most `topK` chunks, the same budget as one-shot RAG, so a gain means better *selection*.
 - **Override:** _______________________
 
-### D5.3 Generation outside the graph; NDJSON stream
+### D4b.3 Generation outside the graph; NDJSON stream
 - **Chosen:** the graph ends at "context chosen"; the route then streams the answer with the same provider chain as `/api/chat`.
   Wire format is NDJSON events (`step`, `context`, `delta`, `done`, `error` — `src/lib/agent/events.ts`), parsed by the UI and the eval harness.
 - **Why:** reuses the streaming fallback chain instead of re-implementing it inside a node, and lets the UI show each step live.
   Errors before streaming starts keep the `{ error, code }` JSON contract; after headers are sent they arrive as an `error` event.
+  `error` also **replaces** `done` when the provider fails part-way through an answer: the text already sent stays, and
+  the UI marks it as interrupted. Only `done` means complete.
 - **Gotcha:** with a reasoning model (`GROQ_MODEL=openai/gpt-oss-*`), a 300-token cap returned *empty* plan/grade output — hidden
   reasoning ate the budget. Plan/grade calls use 1024 max tokens and treat empty output as a failure.
 - **Override:** _______________________
 
+### D4b.4 Measured: agent vs one-shot, and why it stays off
+Local Supabase, real embeddings, top 5, hybrid search, answers from `openai/gpt-oss-120b`, judged by
+`llama-3.3-70b-versatile`. **7 questions over the 5 short fictional documents** in `evals/fixtures/` (6 with
+retrieval evidence, 1 unanswerable).
+
+| | coverage | MRR | judged (all four metrics) | median time |
+|---|---|---|---|---|
+| one-shot | 1.00 | 0.87 | 0.86 | retrieval 356 ms, then answer 835 ms |
+| agent | 1.00 | 1.00 | 0.86 | whole request, answer included: 2712 ms |
+
+- **Reading it:** the MRR gain is one paraphrased question whose evidence moved from rank 5 to rank 1. Judged quality
+  is equal: each side scored zero on one (different) question, and the judge scored all-or-nothing. The agent costs
+  more LLM calls (3 or 4 per question against 1) and more time.
+- **Chosen:** the agent stays off by default. A sample this small can show neither a gain nor a loss in answer
+  quality.
+- **Override:** _______________________
+
+## 5e. Decisions — Stage 5: connection security
+
+### D5.1 Content-Security-Policy
+- **Options:** `unsafe-inline` · script hashes · per-request nonce
+- **Chosen:** a nonce, set by the middleware (`src/lib/security/csp.ts`). No `unsafe-inline` or `unsafe-eval` in
+  production `script-src`; `style-src` keeps `unsafe-inline` because the UI uses style attributes. pdf.js is allowed
+  by exact file URL, not by host.
+- **Why:** Next's inline scripts change per build and page, so hashes can't be configured in advance. cdnjs also
+  serves libraries that defeat a CSP. Cost: pages render per request instead of being static.
+- The other headers (`nosniff`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, HSTS in production) are
+  in `next.config.js`. HSTS has no `includeSubDomains`: the app can't vouch for sibling subdomains.
+- **Interview answer:** "I gave up static HTML on pages that already needed a session check, and injected scripts no
+  longer run."
+- **Override:** _______________________
+
+### D5.2 Cross-origin requests
+- **Options:** send CORS headers for allowed origins · same-origin only
+- **Chosen:** same-origin only. `ALLOWED_ORIGINS` lists other addresses *this app* is served from; scheme, host and
+  port must all match, and an entry without a scheme means https.
+- **Why:** there is no cross-origin client, so CORS would only add attack surface. Matching the hostname alone let
+  `http://` or another port through.
+- **Interview answer:** "If a cross-origin client ever appears, it should use Bearer tokens, not cookies."
+- **Override:** _______________________
+
+### D5.3 When the auth server fails
+- **Options:** treat the visitor as signed out · as signed in · as unknown
+- **Chosen:** unknown. A session check is capped at 3 s. A visitor with session cookies gets the app shell, the API
+  answers 503 `unavailable` with `Retry-After`, and cookies are kept. Only a refusal (400, 401, 403) ends a session.
+- **Why:** a guest has no password, so losing the session loses their documents. The shell holds no user data and
+  every data route still checks.
+- **Cost:** an API call with cookies can wait 6 s (middleware, then route). The middleware check stays on `/api/*`
+  because it is the one place that refreshes cookies for every request.
+- **Interview answer:** "A timeout is not proof that you are signed out."
+- **Override:** _______________________
+
+### D5.4 Session cookie flags
+- **Chosen:** `SameSite=Lax`, `Secure` in production, `httpOnly` **false**.
+- **Why:** the browser client signs in and refreshes tokens itself, so it must read and write them. An XSS could read
+  the session; the CSP is the mitigation. Making them `httpOnly` means moving sign-in to server routes.
+- **Override:** _______________________
+
+### D5.5 Sign-out
+- **Options:** wait for Supabase · clear locally only · clear locally and revoke with a time limit
+- **Chosen:** the last: POST only, same-origin, 2 s for the revocation, then every auth cookie is cleared.
+- **Why:** the user must be signed out of the machine in front of them whatever the server does. If revocation failed,
+  a copy of the cookies would still work.
+- **Override:** _______________________
+
+### D5.6 Fonts
+- **Options:** `next/font/google` · vendored files with `next/font/local`
+- **Chosen:** vendored latin subsets in `src/app/fonts/`.
+- **Why:** builds failed now and then while downloading from Google. Cost: binary files in git, manual updates, and
+  letters outside latin use a fallback font.
+- **Override:** _______________________
+
+## 5f. Decisions — Stage 6: observability
+
+### D6.1 Logger
+- **Options:** pino/winston · a small module of our own
+- **Chosen:** `src/lib/logger.ts`, no dependency: one JSON line per event in production, readable in dev, `LOG_LEVEL`.
+- **Why:** the needs are levels, request context and redaction. Vercel and Docker already collect stdout.
+- **Interview answer:** "I needed a format and a redaction policy, not a logging framework."
+- **Override:** _______________________
+
+### D6.2 Correlating log lines
+- **Options:** pass a logger through every call · `AsyncLocalStorage`
+- **Chosen:** `AsyncLocalStorage`, set once by `withRoute`. Every response carries `x-request-id`; an inbound id is
+  reused only if it is 8-128 safe characters. Streams write their completion line when they end
+  (`completed | aborted | error`).
+- **Why:** cache, rate-limit and Gemini code log with the request id without signature changes.
+- **Override:** _______________________
+
+### D6.3 Redaction
+- **Options:** trust call sites · key denylist · key allowlist
+- **Chosen:** a key denylist plus value scrubbing (emails, JWTs, provider keys). Provider and database errors are
+  stricter: only allowlisted fields (name, code, status, operation), never the message.
+- **Why:** providers and Postgres echo input back in error text. New provider calls must use `markProviderError`,
+  new database calls `databaseError`.
+- **Interview answer:** "Call sites don't log content; redaction is the second line of defence, and it is heuristic."
+- **Override:** _______________________
+
+### D6.4 Error reporting
+- **Options:** `@sentry/nextjs` · `@sentry/node` · POST one envelope ourselves
+- **Chosen:** the POST (`src/lib/errorReporting.ts`), server only, on when `SENTRY_DSN` is set.
+- **Why:** one event type, no build plugin or client bundle, and nothing leaves that the code didn't construct.
+  Cost: no source maps, breadcrumbs or performance data.
+- **Override:** _______________________
+
+### D6.5 Health checks
+- **Chosen:** `/api/health` is liveness and touches nothing. `?deep=1` is readiness (10/min per IP): it queries
+  `documents` with the anon key, where "permission denied" is the healthy answer because only Postgres can say it.
+  A dependency outage must not restart healthy instances, and the probe needs no privileged key.
+- **Override:** _______________________
+
+### D6.6 Degraded retrieval
+- **Options:** fail with 503 · keep the mock fallback silently · keep it and label it
+- **Chosen:** label it. `/api/retrieve` and `/api/embed` return `degraded` and `embeddingSource`, a warning is logged,
+  the UI shows a notice, and the result is never cached. `/api/agent` never uses mock vectors.
+- **Why:** keeps the fallback chain while making an outage visible.
+- **Override:** _______________________
+
+## 5g. Decisions — Stage 7: frontend split, pagination, containers
+
+### D7.1 Frontend structure
+- **Options:** one component · hooks + views with props · a state library · React Query
+- **Chosen:** hooks own state and API calls (`src/hooks/`), views are markup (`src/components/views/`), and
+  `RAGBase.tsx` wires them.
+- **Why:** one screen and one level of nesting; a library would add a concept without removing code.
+- **Interview answer:** "I split by responsibility and checked with before/after screenshots that nothing moved."
+- **Override:** _______________________
+
+### D7.2 Document pagination
+- **Options:** offset · keyset cursor · load everything and virtualise
+- **Chosen:** keyset on `(uploaded_at, id)`; 50 per page, at most 100. The list returns a 250-character preview,
+  full text comes from `GET /api/documents/:id`, and account totals come with the first page.
+- **Why:** offsets skip or repeat rows when documents are added or deleted between pages. The cursor stays text
+  because a JS `Date` drops microseconds.
+- **Also:** PostgREST cuts a response at 1,000 rows without an error, so the chunks route pages until it has them all.
+- **Interview answer:** "The cursor is the last row's sort key, so a page boundary doesn't move when the list changes."
+- **Override:** _______________________
+
+### D7.3 Container image
+- **Options:** single stage · multi-stage with Next's standalone output
+- **Chosen:** multi-stage, Node 22 alpine, non-root. Only `NEXT_PUBLIC_*` are build args; secrets are passed at run
+  time.
+- **Why:** a small image with no dev dependencies or secrets in it. Cost: one image per Supabase project.
+- **Override:** _______________________
+
+### D7.4 Local database
+- **Options:** a hosted dev project · plain Postgres with stubs · the Supabase CLI stack
+- **Chosen:** the Supabase CLI (version pinned in `package.json`); `npm run local -- <command>` points a command at it.
+- **Why:** real `auth.uid()`, grants and PostgREST, free, and no risk to hosted data.
+- **Interview answer:** "RLS bugs hide in the differences between stubs and the real thing, so I develop against the
+  real stack."
+- **Override:** _______________________
+
+### D7.5 SQL tests in CI
+- **Options:** the full Supabase stack · a pgvector service container with stubs
+- **Chosen:** the container: every migration applied twice, then assertion suites (`supabase/tests/`).
+- **Why:** fast and small. The stubs are the trade-off; the same suites run locally on the real stack
+  (`npm run db:test`).
+- **Override:** _______________________
+
+### D7.6 Operations and evaluation
+- Operating steps live in `docs/RUNBOOK.md`.
+- `evals/fixtures/` + `evals/dataset.fixtures.json` (20 questions, 5 fictional documents) let anyone reproduce a
+  comparison. Too small to claim absolute quality; useful for A/B.
+
 ## 6. Known limitations (be honest about these)
 
+**Not verified**
+- The hosted Supabase project, the Vercel deployment, a real Upstash database and a real Sentry project have not
+  been tried with this code. Database behaviour is verified on a local Supabase stack.
+- Firefox has not been tested.
+
+**Retrieval and ingestion**
 - **HNSW + tenant filter can under-return.** pgvector applies the `user_id` filter *after* the index
   returns its nearest candidates. With many tenants, a mid-sized tenant's query may get fewer than `k`
   rows. Fix when it matters: pgvector ≥ 0.8 `SET hnsw.iterative_scan = relaxed_order` (not hard-coded
   here because it errors on older pgvector), or partition by tenant. Tiny tenants are safe — the planner
   switches to a btree plan (tested with a 1-chunk user next to a 20,000-chunk user).
-- **Without Upstash credentials the rate limiter is in-memory** (per serverless instance, resets on cold start) and nothing is cached. Set `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` to get the shared limits and caches. The Redis path is covered by mocked tests only — it has not been run against a real Upstash database yet.
-- **Query-time embedding fallback is still silent** — a Gemini outage degrades *search* to near-random while
-  returning 200 (ingest no longer does this, see D4.5). Made loud in Stage 6.
 - **Ingestion pauses if the browser is closed** (D4.1) and resumes on the next visit; a queue would remove this.
+  An upload that dies while staging takes 2 minutes to show Retry.
 - **Gemini's free tier (~100 embed calls/min) is the throughput ceiling:** a 3,000-chunk document takes ~30 min.
-  Batches of 8 with automatic back-off stay inside the limit, but they don't raise it.
-- **`GET /api/documents` returns every document's full text.** Pagination belongs with the Stage 7 UI split.
-- **The agent route has only been run against an in-memory corpus** (real Groq calls, BM25 stand-in for Postgres) — the
-  Supabase project was paused during Stage 5, so `/api/agent` → `match_chunks` is verified only to the auth/guard layer.
-- **Agent mode ignores conversation-independent tuning** (rerank, rewrite, similarity threshold); the grader replaces the threshold.
-- **Not yet verified against your live Supabase project** — see §7. Everything in §1–5 was verified
-  by unit tests (54), a production build, and a scratch-Postgres run of the migrations.
+- **Documents chunked before D4.8 keep their altered text** ("99. 5"). `npm run reembed` re-embeds the stored text,
+  so it doesn't help: delete the document, then upload it again.
+- Chinese or Japanese text without ASCII punctuation or spaces chunks at about 3,500 characters: it ingests, but
+  retrieval is coarse. `chunkText` is also quadratic in finding chunk offsets on very large files.
+- Deleting a document while its first upload is still being saved returns 500 instead of 404 (no data is left).
+- **Agent mode ignores rerank, rewrite and the similarity threshold**; the grader replaces the threshold.
+- Clickable citations need the exact `[Source N]` form; a model that writes another bracket style leaves plain text.
 
-## 7. Applying Stages 1–2 to your Supabase project (your steps)
+**Security and sessions**
+- Session cookies are readable by page scripts (D5.4). Image-like 404 pages get no CSP (they show no user data).
+- On self-hosted `next start` or Docker, a client that rotates `X-Forwarded-For` gets round the **per-IP** limits.
+  Put a proxy in front that overwrites the header. Per-user limits still apply.
+- Without Upstash the limiter is per instance and resets on cold start, and nothing is cached.
+- While the auth server hangs, an API call with cookies can take 6 s to return 503. A wrong anon key is read as a
+  refusal and clears sessions.
+- Signing in or up by email while a guest replaces the guest session; the guest's documents are left behind.
+- Production cookies are `Secure`, so Safari can't stay signed in on plain `http://localhost`.
+- The pdf.js worker is loaded from cdnjs without an integrity check (browsers offer none for workers).
+- **Langfuse receives raw prompts and queries** when configured. Only logs and Sentry are redacted, and that
+  redaction is heuristic.
+
+## 7. Applying the migrations to your hosted Supabase project (your steps)
 
 Do these in order. Applying the code before the SQL will break ingest and search.
 
@@ -392,12 +613,14 @@ Do these in order. Applying the code before the SQL will break ingest and search
    `npm run eval`, also set `EVAL_EMAIL` / `EVAL_PASSWORD` for an account that owns the documents the
    golden dataset asks about.
 7. Re-run `npm run eval -- --mode both` and compare with the pre-change results in `evals/results/`.
-8. **Stage 4:** run `007_background_ingestion.sql` (after 005/006). Existing documents are marked complete automatically.
+8. **Stage 4:** run `007_background_ingestion.sql` (after 005/006), then `008_least_privilege_grants.sql` and
+   `009_claim_batch_respects_limit.sql`. Run 009 again after any re-run of 007. 007 sets each existing document's
+   `chunks_done` from the chunks actually stored. `docs/RUNBOOK.md` §2 has a query that shows which migrations a
+   database has.
    Then upload a document: it should appear immediately as `embedding n/N…` and finish as indexed; reload mid-upload and it
    resumes.
 9. **Optional (Stage 3):** create a free Upstash Redis database, copy its REST URL and token into
    `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (local `.env.local` and Vercel). No SQL needed.
    Verify with two identical retrieve calls: the second should return `X-Cache: HIT`.
 
-To re-verify the SQL yourself on a scratch database: `supabase/tests/local_stubs.sql` then
-`supabase/tests/rls_isolation.sql` (needs local Postgres + pgvector).
+To verify the SQL yourself: `npm run db:start`, then `npm run db:test` (Docker required).
