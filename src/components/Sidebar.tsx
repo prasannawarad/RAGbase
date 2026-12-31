@@ -53,7 +53,7 @@ export default function Sidebar({
         </div>
       </div>
 
-      <div style={S.sidebarNav} className="flex-1 min-h-0 overflow-y-auto transition-all duration-200">
+      <nav aria-label="Views" style={S.sidebarNav} className="flex-1 min-h-0 overflow-y-auto">
         {[
           { id: VIEWS.UPLOAD, icon: "⬆", label: "Upload" },
           { id: VIEWS.DOCUMENTS, icon: "📚", label: "Documents", count: docs.totalDocuments },
@@ -82,9 +82,9 @@ export default function Sidebar({
             {(item.count ?? 0) > 0 && <span style={S.badge}>{item.count}</span>}
           </button>
         ))}
-      </div>
+      </nav>
 
-      <div className="mt-auto flex shrink-0 flex-col border-t border-[var(--border)] transition-all duration-200">
+      <div className="mt-auto flex shrink-0 flex-col border-t border-[var(--border)]">
         <div className="grid grid-cols-3 gap-1 px-3.5 py-2.5 text-center text-xs md:text-sm">
           {[
             { label: "Docs", value: docs.totalDocuments, color: "var(--primary)" },

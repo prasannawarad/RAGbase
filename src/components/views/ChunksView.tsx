@@ -4,6 +4,7 @@ import { chunkScore, DEGRADED_SEARCH, fileTypeIcon, ScoreBar, scoreTone, SearchM
 import DocumentChunks from "@/components/views/DocumentChunks";
 import type { ChunkInspectorState } from "@/hooks/useChunkInspector";
 import type { DocumentsState } from "@/hooks/useDocuments";
+import { plural } from "@/lib/client/plural";
 
 export default function ChunksView({
   docs,
@@ -60,8 +61,8 @@ export default function ChunksView({
           <div>
             {degraded && <WarnNotice>{DEGRADED_SEARCH}</WarnNotice>}
             <p style={{ fontSize: 12, color: "var(--text)", marginBottom: 10 }}>
-              {results.length} chunks found
-              {useHybridSearch && " · scores shown as vector% + bm25"}
+              {plural(results.length, "chunk")} found
+              {useHybridSearch && " · scores: match score from vector distance, and kw = full-text rank"}
             </p>
             {results.map((c, i) => (
               <div key={c.id} style={{
@@ -85,7 +86,7 @@ export default function ChunksView({
                 <ScoreBar score={chunkScore(c, useHybridSearch)} />
                 <div style={{ marginTop: 6, fontSize: 12, color: "var(--text-bright)", lineHeight: 1.6, fontFamily: "var(--font-mono), ui-monospace, monospace", overflowWrap: "anywhere" }}>{c.content}</div>
                 <div style={{ marginTop: 4, fontSize: 12, color: "var(--text)" }}>
-                  {c.content.length} chars
+                  {plural(c.content.length, "char")}
                 </div>
               </div>
             ))}
@@ -104,7 +105,7 @@ export default function ChunksView({
           >
             <summary style={{ cursor: "pointer", padding: "8px 10px", background: "var(--surface2)", borderRadius: 4, fontSize: 12, fontWeight: 600, color: "var(--text-bright)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{fileTypeIcon(doc.fileType)} {doc.name}</span>
-              <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", flexShrink: 0 }}>{doc.status === "indexed" ? doc.chunks : doc.chunksDone} chunks</span>
+              <span style={{ fontSize: 12, color: "var(--text)", fontFamily: "var(--font-mono), ui-monospace, monospace", flexShrink: 0 }}>{plural((doc.status === "indexed" ? doc.chunks : doc.chunksDone) ?? 0, "chunk")}</span>
             </summary>
             {expanded[doc.id] && (
               <DocumentChunks doc={doc} jumpToId={jumpTarget?.docId === doc.id ? jumpTarget.chunkId : null} onJumped={clearJump} />

@@ -67,7 +67,7 @@ async function chat(req: Request) {
   setLogUser(auth.user.id);
   const perUser =
     (await guardUser(auth.user.id, { name: "chat", limit: 20 })) ??
-    (await guardLlmBudget(auth.user.id));
+    (await guardLlmBudget(auth.user.id, "answer"));
   if (perUser) return perUser;
   const parsed = await parseBody(req, chatSchema);
   if (!parsed.ok) return parsed.response;

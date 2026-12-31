@@ -143,18 +143,22 @@ export async function guardUser(userId: string, opts: GuardOptions): Promise<Nex
 const DAY_MS = 24 * 3600 * 1000;
 
 /** Per-user daily budget for an expensive action (protects shared free-tier LLM quota). */
-export function guardDailyBudget(userId: string, name: string, perDay: number): Promise<NextResponse | null> {
-  return guardUser(userId, { name: `${name}-daily`, limit: perDay, windowMs: DAY_MS });
+export async function guardDailyBudget(userId: string, name: string, perDay: number): Promise<NextResponse | null> {
+  const { ok, retryAfter } = await rateLimit(`user:${name}-daily:${userId}`, perDay, DAY_MS);
+  return ok ? null : tooMany(retryAfter, "Daily limit reached. Please try again later.");
 }
 
-/** The one per-user daily budget for LLM use, shared by every route that calls a model (DAILY_CHAT_LIMIT). */
-export function guardLlmBudget(userId: string): Promise<NextResponse | null> {
+/**
+ * Per-user daily LLM budgets, DAILY_CHAT_LIMIT each: one for answers (chat, summary, agent) and one for the
+ * optional search steps (rewrite, rerank). Apart, because a shared one let a search use up the answer it was for.
+ */
+export function guardLlmBudget(userId: string, use: "answer" | "search"): Promise<NextResponse | null> {
   const limit = Number(process.env.DAILY_CHAT_LIMIT);
-  return guardDailyBudget(userId, "chat", Number.isFinite(limit) && limit > 0 ? limit : 300);
+  return guardDailyBudget(userId, use === "answer" ? "chat" : "search-llm", Number.isFinite(limit) && limit > 0 ? limit : 300);
 }
 
-function tooMany(retryAfter: number): NextResponse {
-  const res = apiError(429, "rate_limited", "Too many requests. Please slow down.", { retryAfter });
+function tooMany(retryAfter: number, message = "Too many requests. Please slow down."): NextResponse {
+  const res = apiError(429, "rate_limited", message, { retryAfter });
   res.headers.set("Retry-After", String(retryAfter));
   return res;
 }

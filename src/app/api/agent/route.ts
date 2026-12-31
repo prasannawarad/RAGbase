@@ -42,7 +42,7 @@ async function agent(req: Request) {
   setLogUser(user.id);
   const perUser =
     (await guardUser(user.id, { name: "agent", limit: 10 })) ??
-    (await guardLlmBudget(user.id));
+    (await guardLlmBudget(user.id, "answer"));
   if (perUser) return perUser;
   const parsed = await parseBody(req, agentSchema);
   if (!parsed.ok) return parsed.response;

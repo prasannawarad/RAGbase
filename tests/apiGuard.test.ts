@@ -74,7 +74,7 @@ describe("guardLlmBudget", () => {
   afterEach(() => vi.unstubAllEnvs());
   const allowed = async (user: string) => {
     let n = 0;
-    while (n < 400 && !(await guardLlmBudget(user))) n++;
+    while (n < 400 && !(await guardLlmBudget(user, "answer"))) n++;
     return n;
   };
 
@@ -82,6 +82,20 @@ describe("guardLlmBudget", () => {
     vi.stubEnv("DAILY_CHAT_LIMIT", "2");
     expect(await allowed("a")).toBe(2);
     expect(await allowed("b")).toBe(2);
+  });
+
+  it("counts answers and search steps apart, so a search cannot use up an answer", async () => {
+    vi.stubEnv("DAILY_CHAT_LIMIT", "1");
+    expect(await guardLlmBudget("a", "search")).toBeNull();
+    expect((await guardLlmBudget("a", "search"))?.status).toBe(429);
+    expect(await guardLlmBudget("a", "answer")).toBeNull();
+  });
+
+  it("says that the daily limit is used up, not that requests came too fast", async () => {
+    vi.stubEnv("DAILY_CHAT_LIMIT", "1");
+    await guardLlmBudget("a", "answer");
+    const body = await (await guardLlmBudget("a", "answer"))!.json();
+    expect(body).toMatchObject({ code: "rate_limited", error: expect.stringMatching(/daily limit/i) });
   });
 
   it.each(["", "abc", "0", "-5"])("falls back to 300 for DAILY_CHAT_LIMIT=%j", async (value) => {

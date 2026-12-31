@@ -189,8 +189,8 @@ does not make it safe again.
 | Answers come from Gemini or the fallback text | Groq daily token budget for the model is spent | set `GROQ_MODEL` to another model (budgets are per model) and restart, or wait for the reset |
 | Ingestion slows, then documents fail | Gemini embedding rate limit | wait, then press Retry on the document |
 | Search results look random | query embedding fell back to mock vectors: `/api/retrieve` returns `degraded: true` and the server logs a warning | check `GEMINI_API_KEY` / quota; Langfuse `embed-query` shows `mock-fallback` |
-| 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the daily LLM budget (chat, agent, rewrite/rerank) |
-| Rewrite and rerank have no effect, `/api/retrieve` returns `llmBudgetSpent: true` | the user's daily LLM budget is spent; plain search goes on | wait for the reset or raise `DAILY_CHAT_LIMIT` |
+| 429 `rate_limited` | the app's own per-minute or daily limits | wait `Retry-After`; `DAILY_CHAT_LIMIT` raises the daily LLM budgets (answers, and rewrite/rerank) |
+| Rewrite and rerank have no effect, `/api/retrieve` returns `llmBudgetSpent: true` | the user's daily budget for search steps is spent; plain search and answers go on | wait for the reset or raise `DAILY_CHAT_LIMIT` |
 
 If chunks were **stored** with mock vectors (`ALLOW_MOCK_EMBEDDINGS=true`), replace them once Gemini works.
 `reembed` rewrites every user's vectors with the service-role key, so it prints its target and refuses a

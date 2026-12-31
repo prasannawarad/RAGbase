@@ -8,6 +8,9 @@ import type { RetrievalResult } from "@/lib/retrievalResult";
 /** What /api/chat answers from: the server loads these chunks and numbers them [Source N] in this order. */
 export type ChatQuestion = { question: string; chunkIds: string[]; history: ChatTurn[] };
 
+/** What /api/chat answers, with status 200, when no model could summarize. It is a failure, not a summary. */
+const SUMMARY_UNAVAILABLE = "Summary unavailable. Please try again later.";
+
 /** Document summary: plain JSON. RAG chat uses streaming text from the same endpoint. */
 export async function fetchSummary(documentId: string): Promise<DocSummary> {
   let res: Response;
@@ -32,12 +35,15 @@ export async function fetchSummary(documentId: string): Promise<DocSummary> {
     throw new Error(msg);
   }
   if (data.mode !== "summary") throw new Error("Unexpected summary response");
+  if (data.summary === SUMMARY_UNAVAILABLE) throw new Error("the AI models did not answer. Please try again in a moment.");
   const { mode: _mode, ...summary } = data;
   return summary;
 }
 
 /** The part of a raw answer the user sees: the trailing metadata block is hidden, even half-written. */
 const visibleText = (raw: string) => raw.replace(/<metadata>[\s\S]*$/, "").trim();
+/** The same for a stream that goes on: what may be the start of the block ("<metad") waits for its next characters. */
+const streamedText = (raw: string) => visibleText(raw).replace(/\s*<[a-z]*$/, "");
 
 /** A response that ended without any answer text is a failure, however cleanly it closed. */
 const NO_ANSWER = "The server returned no answer. Please try again.";
@@ -48,7 +54,7 @@ const DEFAULT_METADATA = `<metadata>{"confidence":"medium","sources_used":[],"ke
 function withMetadata(raw: string, interrupted: boolean): string {
   if (raw.includes("</metadata>")) return raw.trim();
   // A cut can also land inside the opening tag ("<metad"), which visibleText wouldn't recognise.
-  const text = interrupted ? visibleText(raw).replace(/\s*<[a-z]*$/, "") : visibleText(raw);
+  const text = interrupted ? streamedText(raw) : visibleText(raw);
   return `${text}\n\n${DEFAULT_METADATA}`;
 }
 
@@ -100,7 +106,7 @@ export async function consumeRagChatResponse(
         const { done, value } = await reader.read();
         if (done) break;
         raw += decoder.decode(value, { stream: true });
-        onDelta(visibleText(raw));
+        onDelta(streamedText(raw));
       }
     } catch (e) {
       signal?.throwIfAborted();
@@ -169,7 +175,7 @@ export async function consumeAgentResponse(
       on.context(e.results);
     } else if (e.type === "delta") {
       raw += e.text;
-      on.delta(visibleText(raw));
+      on.delta(streamedText(raw));
     } else if (e.type === "error") failure = e.message;
     else if (e.type === "done") completed = true;
   });

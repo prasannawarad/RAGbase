@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { chunkText } from "@/lib/chunker";
 import { fetchUnfinishedDocuments } from "@/lib/client/documents";
 import { errorToMessage } from "@/lib/client/http";
-import { driveIngestion, queueDocument, type IngestProgress } from "@/lib/client/ingest";
+import {
+  createProgressPoller,
+  driveIngestion,
+  isStopped,
+  queueDocument,
+  RateLimitedError,
+  type IngestProgress,
+} from "@/lib/client/ingest";
 import { extractPDFText } from "@/lib/client/pdf";
+import { plural } from "@/lib/client/plural";
 import type { ProcessLogEntry } from "@/lib/client/types";
 import type { DocumentsState } from "@/hooks/useDocuments";
 import type { RetrievalSettings } from "@/hooks/useRetrievalSettings";
@@ -14,6 +22,9 @@ export const UPLOAD_BUSY = "Another upload is still running. Wait for it to fini
 
 type SourceText = { name: string; text: string; pages?: number; fileType?: string };
 
+const quote = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
+const joinText = (...parts: string[]) => parts.filter(Boolean).join(" ");
+
 const toPatch = (p: IngestProgress) => ({ status: p.status, chunksDone: p.chunksDone, error: p.error ?? null });
 
 /** Uploads: extract → chunk → queue → embed, with progress; also resumes unfinished documents. */
@@ -21,11 +32,14 @@ export function useIngestion({
   docs,
   settings: { chunkSize, chunkOverlap },
   onError,
+  onResolved,
   onComplete,
 }: {
   docs: DocumentsState;
   settings: RetrievalSettings;
   onError: (msg: string) => void;
+  /** The problem reported as `shown` is solved: replace it with `rest`, unless something else is shown by now. */
+  onResolved: (shown: string, rest: string) => void;
   onComplete: () => void;
 }) {
   const [processing, setProcessing] = useState(false);
@@ -35,6 +49,37 @@ export function useIngestion({
   const { refresh, patch, syncCount, totalDocuments } = docs;
   /** Documents this tab is already driving, so an upload, a retry and a resume never double up. */
   const drivingRef = useRef<Set<string>>(new Set());
+  const [poller] = useState(() => createProgressPoller(fetchUnfinishedDocuments));
+  /** Embed one document to the end, reporting progress from both the /process answers and the poller. */
+  const drive = useCallback(
+    async (id: string, onProgress: (p: IngestProgress) => void, opts?: { retry?: boolean }) => {
+      let best = 0;
+      const report = (p: IngestProgress) => {
+        if (p.status === "processing" && p.chunksDone < best) return; // an older poll arriving late
+        best = p.chunksDone;
+        patch(id, toPatch(p));
+        onProgress(p);
+      };
+      drivingRef.current.add(id);
+      const untrack = poller.track(id, report);
+      try {
+        return await driveIngestion(id, report, opts);
+      } finally {
+        untrack();
+        drivingRef.current.delete(id);
+      }
+    },
+    [patch, poller]
+  );
+  /** The error shown for the last failed upload, and what is left of it once its document has been retried. */
+  const failureRef = useRef<{ docId: string; shown: string; rest: string } | null>(null);
+  /** Aborted when the user stops an upload: ends a wait at once, otherwise takes effect after the current file. */
+  const stopRef = useRef<AbortController | null>(null);
+  const [stopState, setStopState] = useState<"none" | "possible" | "stopping">("none");
+  const stop = () => {
+    stopRef.current?.abort();
+    setStopState("stopping");
+  };
   /** An upload is running. Its document is listed before its text is fully staged, so nothing is resumed meanwhile. */
   const uploadingRef = useRef(false);
   /** From picking files until the panel closes. Unlike uploadingRef it also covers PDF extraction and the final second. */
@@ -62,23 +107,26 @@ export function useIngestion({
         if (uploadingRef.current) return;
         for (const { id } of unfinished) {
           if (drivingRef.current.has(id)) continue;
-          drivingRef.current.add(id);
-          void driveIngestion(id, (p) => patch(id, toPatch(p)))
+          void drive(id, () => {})
             .then(() => refresh())
-            .catch((err) => console.error("[resume ingestion]", id, err))
-            .finally(() => drivingRef.current.delete(id));
+            .catch((err) => console.error("[resume ingestion]", id, err));
         }
       })
       .catch((err) => console.error("[resume ingestion] could not list unfinished documents", err));
-  }, [syncCount, refresh, patch]);
+  }, [syncCount, refresh, drive]);
 
   const retry = (docId: string) => {
     if (drivingRef.current.has(docId)) return;
-    drivingRef.current.add(docId);
-    void driveIngestion(docId, (p) => patch(docId, toPatch(p)), { retry: true })
-      .then(() => refresh())
-      .catch((err) => onError(errorToMessage(err)))
-      .finally(() => drivingRef.current.delete(docId));
+    void drive(docId, () => {}, { retry: true })
+      .then((result) => {
+        const failure = failureRef.current;
+        if (result.status === "indexed" && failure?.docId === docId) {
+          failureRef.current = null;
+          onResolved(failure.shown, failure.rest);
+        }
+        return refresh();
+      })
+      .catch((err) => onError(errorToMessage(err)));
   };
 
   const addLog = (msg: string) => setLog((prev) => [...prev, { time: new Date().toLocaleTimeString(), msg }]);
@@ -87,9 +135,15 @@ export function useIngestion({
   const processDocuments = async (texts: SourceText[], skipped = "") => {
     const finish = () => {
       setProcessing(false);
+      setStopState("none");
       updateBusy(false);
     };
-    const report = (message: string) => onError([skipped, message].filter(Boolean).join(" "));
+    const report = (message: string) => onError(joinText(skipped, message));
+    const stopper = (stopRef.current = new AbortController());
+    let current = 0; // index of the file being worked on
+    let stored = false; // its text is on the server, so the Documents tab can finish it
+    let currentId = "";
+    failureRef.current = null;
     uploadingRef.current = true;
     setProcessing(true);
     setLog([]);
@@ -108,35 +162,50 @@ export function useIngestion({
       const percent = (done: number) => 5 + Math.round((done / totalChunks) * 75);
       let processedChunks = 0;
 
-      for (const doc of chunked) {
+      for (const [i, doc] of chunked.entries()) {
         const { chunks } = doc;
+        [current, stored, currentId] = [i, false, ""];
+        stopper.signal.throwIfAborted();
+        // Stopping only makes sense while there is a file left that hasn't been sent.
+        setStopState(i < chunked.length - 1 ? "possible" : "none");
         const avgChunkSize = chunks.length ? Math.round(chunks.reduce((s, c) => s + c.length, 0) / chunks.length) : 0;
         addLog(
-          `Chunked "${doc.name}": ${chunks.length} chunks (avg ${avgChunkSize} chars)` +
-            (doc.pages ? ` · ${doc.pages} pages` : "")
+          `Chunked "${doc.name}": ${plural(chunks.length, "chunk")} (avg ${avgChunkSize} chars)` +
+            (doc.pages ? ` · ${plural(doc.pages, "page")}` : "")
         );
-        setStep(`Queueing "${doc.name}" (${chunks.length} chunks)...`);
+        const position = chunked.length > 1 ? `File ${i + 1} of ${chunked.length}: ` : "";
+        const queueing = `${position}Queueing "${doc.name}" (${plural(chunks.length, "chunk")})...`;
+        setStep(queueing);
         setProgress(percent(processedChunks));
-        addLog(`POST /api/ingest — queueing ${chunks.length} chunks`);
+        addLog(`POST /api/ingest — queueing ${plural(chunks.length, "chunk")}`);
 
-        const { document, duplicate } = await queueDocument({
-          documentName: doc.name,
-          chunks,
-          fileType: doc.fileType,
-          pages: doc.pages,
-        });
+        let waiting = false;
+        const { document, duplicate } = await queueDocument(
+          { documentName: doc.name, chunks, fileType: doc.fileType, pages: doc.pages },
+          {
+            signal: stopper.signal,
+            onWait: (seconds) => {
+              if (!waiting) addLog(`Upload limit per minute reached — waiting ${seconds} s before "${doc.name}"`);
+              waiting = true;
+              setStopState((s) => (s === "none" ? "possible" : s));
+              setStep(`${position}Waiting ${seconds} s for the upload limit, then "${doc.name}"`);
+            },
+          }
+        );
+        [stored, currentId] = [true, document.id];
+        if (waiting && i === chunked.length - 1) setStopState("none");
         if (duplicate) {
           addLog(`"${doc.name}" was already uploaded — reusing the existing copy (no embedding quota spent)`);
         }
         if (document.status !== "indexed") {
           addLog(`Embedding "${doc.name}" in batches (resumable)…`);
           const base = processedChunks;
-          drivingRef.current.add(document.id);
-          const result = await driveIngestion(document.id, (p) => {
-            patch(document.id, toPatch(p));
-            setStep(`Embedding "${doc.name}" — ${p.chunksDone}/${p.chunkCount} chunks`);
-            setProgress(percent(base + p.chunksDone));
-          }).finally(() => drivingRef.current.delete(document.id));
+          const embedding = (done: number, of: number) => {
+            setStep(`${position}Embedding "${doc.name}" — ${done}/${of} chunks`);
+            setProgress(percent(base + done));
+          };
+          embedding(0, chunks.length);
+          const result = await drive(document.id, (p) => embedding(p.chunksDone, p.chunkCount));
           if (result.status === "failed") {
             throw new Error(`"${doc.name}" could not be indexed: ${result.error ?? "unknown error"}. You can retry it from the Documents tab.`);
           }
@@ -156,10 +225,10 @@ export function useIngestion({
         finish();
         return;
       }
-      addLog(`Saved to Supabase — ${created} document(s), ${processedChunks} chunks`);
+      addLog(`Saved to Supabase — ${plural(created, "document")}, ${plural(processedChunks, "chunk")}`);
       setProgress(100);
       setStep("Pipeline complete!");
-      addLog(`Knowledge base ready: ${list.totalChunks} chunks in database`);
+      addLog(`Knowledge base ready: ${plural(list.totalChunks, "chunk")} in database`);
 
       setTimeout(() => {
         onComplete();
@@ -168,10 +237,22 @@ export function useIngestion({
         setProgress(0);
       }, 1000);
     } catch (err: unknown) {
-      console.error(err);
-      const message = errorToMessage(err);
-      addLog(`ERROR: ${message}`);
-      report("Processing failed: " + message);
+      const notUploaded = texts.slice(stored ? current + 1 : current).map((t) => t.name);
+      const missing = notUploaded.length ? `Not uploaded: ${quote(notUploaded)}.` : "";
+      if (isStopped(err)) {
+        report(joinText("Upload stopped.", missing));
+      } else if (err instanceof RateLimitedError) {
+        report(joinText(err.message, missing));
+      } else {
+        console.error(err);
+        const message = errorToMessage(err);
+        addLog(`ERROR: ${message}`);
+        const failed = `Processing failed: ${message}`.replace(/[^.!?]$/, "$&.");
+        report(joinText(failed, missing));
+        if (currentId) {
+          failureRef.current = { docId: currentId, shown: joinText(skipped, failed, missing), rest: joinText(skipped, missing) };
+        }
+      }
       finish();
       uploadingRef.current = false;
       // Show what did get stored, including the failed document and its Retry button.
@@ -183,12 +264,13 @@ export function useIngestion({
     if (!files.length || !begin()) return;
     const unsupported: string[] = [];
     const unreadable: string[] = [];
+    const empty: string[] = [];
     const texts: SourceText[] = [];
     for (const file of files) {
       const ext = (file.name.split(".").pop() ?? "").toLowerCase();
       if (!SUPPORTED_EXTENSIONS.includes(ext)) {
         // The picker's `accept` is only a hint, and drops bypass it: never fail silently.
-        unsupported.push(`"${file.name}"`);
+        unsupported.push(file.name);
         continue;
       }
       if (ext === "pdf") {
@@ -202,16 +284,19 @@ export function useIngestion({
         }
       } else {
         try {
-          texts.push({ name: file.name, text: await file.text(), fileType: ext });
+          const text = await file.text();
+          if (text.trim()) texts.push({ name: file.name, text, fileType: ext });
+          else empty.push(file.name);
         } catch (err: unknown) {
           unreadable.push(`Could not read "${file.name}": ${errorToMessage(err)}`);
         }
       }
     }
-    const skipped = [
-      unsupported.length && `${unsupported.join(", ")} ${unsupported.length > 1 ? "aren't" : "isn't"} supported. Use PDF, TXT, MD or CSV.`,
-      ...unreadable,
-    ].filter(Boolean).join(" ");
+    const skipped = joinText(
+      unsupported.length ? `${quote(unsupported)} ${unsupported.length > 1 ? "aren't" : "isn't"} supported. Use PDF, TXT, MD or CSV.` : "",
+      empty.length ? `${quote(empty)} ${empty.length > 1 ? "contain" : "contains"} no text.` : "",
+      ...unreadable
+    );
     if (skipped) onError(skipped);
     if (texts.length) void processDocuments(texts, skipped);
     else updateBusy(false);
@@ -222,7 +307,7 @@ export function useIngestion({
     void processDocuments([{ name: name || `Pasted Doc ${totalDocuments + 1}`, text, fileType: "text" }]);
   };
 
-  return { busy, processing, step, progress, log, retry, uploadFiles, submitText };
+  return { busy, stopState, stop, processing, step, progress, log, retry, uploadFiles, submitText };
 }
 
 export type IngestionState = ReturnType<typeof useIngestion>;

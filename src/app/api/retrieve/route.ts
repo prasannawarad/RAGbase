@@ -61,9 +61,9 @@ async function retrieve(req: Request) {
     }
   }
 
-  // Rewrite and rerank call the LLM, so together they cost one unit of the daily budget chat and agent
-  // share. Once it is spent the search still runs, without them, and the response says so.
-  const llmBudgetSpent = (useRerank || useRewrite) && (await guardLlmBudget(user.id)) !== null;
+  // Rewrite and rerank call the LLM, so together they cost one unit of the daily budget for search steps.
+  // Once it is spent the search still runs, without them, and the response says so.
+  const llmBudgetSpent = (useRerank || useRewrite) && (await guardLlmBudget(user.id, "search")) !== null;
   if (llmBudgetSpent) useRerank = useRewrite = false;
   addLogFields({ llmBudgetSpent });
 

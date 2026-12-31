@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
-import { AgentTrace, CitedText, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
+import Markdown from "@/components/Markdown";
+import { AgentTrace, ConfBadge, SearchModeBadge, WarnNotice } from "@/components/ui";
 import type { ChatMessage } from "@/lib/client/types";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
@@ -54,7 +55,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             boxShadow: "var(--shadow)",
           }}
         >
-          <p style={{ fontSize: 13, lineHeight: 1.55, fontWeight: 550 }}>{msg.text}</p>
+          <p dir="auto" style={{ fontSize: 13, lineHeight: 1.55, fontWeight: 550, overflowWrap: "anywhere", textAlign: "start" }}>{msg.text}</p>
           <p className="mono" style={{ fontSize: 11, opacity: 0.7, marginTop: 6, textAlign: "right" }}>
             {msg.timestamp}
           </p>
@@ -67,10 +68,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             <span style={{ animation: "pulse 1s infinite" }}>⟳</span>{" "}
             {msg.agentSteps && !msg.streamText ? "Agent working…" : "Generating…"}
           </div>
-          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
-            {msg.streamText || " "}
-            <span className="streaming-cursor" />
-          </p>
+          <Markdown text={msg.streamText} streaming tail={<span className="streaming-cursor" />} />
         </div>
       ) : (
         /* ─── Final assistant message ─── */
@@ -82,14 +80,14 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
             <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{msg.timestamp}</span>
           </div>
           {msg.agentSteps && msg.agentSteps.length > 0 && <AgentTrace steps={msg.agentSteps} live={false} />}
-          <p style={{ fontSize: 13, color: "var(--text-bright)", lineHeight: 1.8, marginBottom: 10, whiteSpace: "pre-wrap" }}>
-            <CitedText
+          <div style={{ marginBottom: 10 }}>
+            <Markdown
               text={msg.text}
               onCitationClick={(i) => {
                 if (msg.retrievedChunks[i]) onShowSources(msg.retrievedChunks);
               }}
             />
-          </p>
+          </div>
           {msg.interrupted && (
             <div style={{ marginBottom: 10 }}>
               <WarnNotice>The answer was interrupted and may be incomplete.</WarnNotice>
@@ -117,7 +115,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
           {msg.keyEntities?.length > 0 && (
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8 }}>
               {msg.keyEntities.map((e, ei) => (
-                <span key={ei} style={{ fontSize: 12, padding: "2px 7px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 8%, transparent)", color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{e}</span>
+                <span key={ei} dir="auto" style={{ minWidth: 0, overflowWrap: "anywhere", fontSize: 12, padding: "2px 7px", borderRadius: 4, background: "color-mix(in srgb, var(--accent) 8%, transparent)", color: "var(--accent)", fontFamily: "var(--font-mono), ui-monospace, monospace" }}>{e}</span>
               ))}
             </div>
           )}
@@ -127,9 +125,10 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
               {msg.followUps.map((q, qi) => (
                 <button
                   key={qi}
+                  dir="auto"
                   onClick={() => onFollowUp(q)}
                   className="hov"
-                  style={{ display: "block", width: "100%", textAlign: "left", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "var(--font-sans), sans-serif" }}
+                  style={{ display: "block", width: "100%", textAlign: "start", overflowWrap: "anywhere", padding: "4px 8px", marginBottom: 3, background: "transparent", border: "1px solid var(--border)", borderRadius: 4, color: "var(--primary)", fontSize: 11, cursor: "pointer", fontFamily: "var(--font-sans), sans-serif" }}
                 >
                   → {q}
                 </button>

@@ -132,9 +132,9 @@ export default function UploadView({ docs, settings: { chunkSize, chunkOverlap }
           {[
             { icon: "📕", title: "PDF + Text", desc: "pdf.js extraction, TXT/MD/CSV. Multi-file batch." },
             { icon: "✂️", title: "Chunk", desc: `Sentence-aware splitting (~${chunkSize} chars, ${chunkOverlap} overlap)` },
-            { icon: "🧮", title: "Embed", desc: "768-dim vectors via POST /api/embed" },
-            { icon: "🗄️", title: "Index + Persist", desc: "Supabase pgvector + BM25 (server-side hybrid)" },
-            { icon: "⚡", title: "Hybrid Search", desc: "BM25 + Cosine via Reciprocal Rank Fusion" },
+            { icon: "🧮", title: "Embed", desc: "768-dim Gemini embeddings, made on the server" },
+            { icon: "🗄️", title: "Index + Persist", desc: "Supabase: pgvector + Postgres full-text index" },
+            { icon: "⚡", title: "Hybrid Search", desc: "Full-text + vector ranks, Reciprocal Rank Fusion" },
             { icon: "🌊", title: "Stream Generate", desc: "Live streaming answers with [Source N] citations" },
           ].map((s, i) => (
             <div
@@ -149,7 +149,7 @@ export default function UploadView({ docs, settings: { chunkSize, chunkOverlap }
                 transition
               "
             >
-              <span style={{ fontSize: 18 }}>{s.icon}</span>
+              <span className="shrink-0" style={{ fontSize: 18 }}>{s.icon}</span>
               <div className="min-w-0">
                 <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-bright)", marginBottom: 2 }}>{s.title}</div>
                 <div className="break-words" style={{ fontSize: 12, color: "var(--text)", lineHeight: 1.4 }}>{s.desc}</div>

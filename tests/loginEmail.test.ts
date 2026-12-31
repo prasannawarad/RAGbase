@@ -36,3 +36,18 @@ describe.each(actions)("email %s", (_name, act) => {
     expect(error).toBeNull();
   });
 });
+
+describe("sign-up", () => {
+  const signUp = (body: unknown, status = 200) => signUpWithEmail(answers(status, body), { ...credentials, redirectTo: "http://app.invalid/cb" });
+  const user = { id: "u", email: credentials.email, aud: "authenticated" };
+
+  it("is signed in at once when the project does not confirm emails", async () => {
+    expect(await signUp({ access_token: "t", refresh_token: "r", expires_in: 3600, user })).toEqual({ error: null, signedIn: true });
+  });
+  it("is not signed in while the email waits for confirmation", async () => {
+    expect(await signUp({ ...user, confirmation_sent_at: "2026-12-31T00:00:00Z" })).toEqual({ error: null, signedIn: false });
+  });
+  it("is not signed in when refused", async () => {
+    expect(await signUp({ error_code: "user_already_exists", msg: "User already registered" }, 422)).toMatchObject({ signedIn: false });
+  });
+});

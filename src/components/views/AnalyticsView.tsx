@@ -17,6 +17,7 @@ import MoreDocuments from "@/components/MoreDocuments";
 import { S } from "@/components/styles";
 import { ConfBadge, SearchModeBadge, ViewTitle } from "@/components/ui";
 import type { DocumentsState } from "@/hooks/useDocuments";
+import { plural } from "@/lib/client/plural";
 import type { QueryLogEntry } from "@/lib/client/types";
 
 const TICK = { fontSize: 11, fill: "var(--muted)" };
@@ -52,12 +53,12 @@ export default function AnalyticsView({ docs, queryLog }: { docs: DocumentsState
       <div style={S.viewHead}>
         <div>
           <ViewTitle>Analytics</ViewTitle>
-          <p className="text-sm text-[var(--text)] md:text-base">{queryLog.length} queries logged · {docs.totalDocuments} documents</p>
+          <p className="text-sm text-[var(--text)] md:text-base">{plural(queryLog.length, "query", "queries")} logged · {plural(docs.totalDocuments, "document")}</p>
         </div>
       </div>
 
       {/* KPI Row */}
-      <div className="mb-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <div className="mb-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-2 lg:grid-cols-4">
         {[
           { label: "Documents", value: docs.totalDocuments, color: "var(--primary)" },
           { label: "Total Chunks", value: docs.totalChunks, color: "var(--accent)" },
