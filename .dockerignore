@@ -1,0 +1,27 @@
+# Env files must never enter the build context: Next.js would copy them into the standalone output.
+**/.env*
+**/*.pem
+
+**/node_modules
+.next
+out
+build
+coverage
+*.tsbuildinfo
+
+.git
+.github
+.vercel
+.superpowers
+.planning
+brag-output
+supabase
+evals
+tests
+docs
+
+Dockerfile
+docker-compose*.yml
+.dockerignore
+.DS_Store
+**/*.log

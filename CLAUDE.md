@@ -2,99 +2,113 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## What this is
+
+RAGBase — a RAG app (Next.js 15 App Router + Supabase): upload text/PDF, chunk and embed into pgvector, retrieve by vector or hybrid search (optional query rewrite and LLM rerank), and chat through a streaming LLM fallback chain or an optional LangGraph corrective-RAG agent. Retrieval quality is measured with an LLM-as-judge eval harness.
+
 ## Commands
 
 ```bash
-npm run dev          # start dev server (localhost:3000)
-npm run dev:turbo    # dev with Turbopack (faster HMR)
-npm run dev:clean    # wipe .next cache then start dev
-npm run build        # production build
-npm run lint         # ESLint
-npm run eval         # LLM-as-judge eval harness (see evals/README.md; dev server must be running)
-npm run reembed      # re-embed all chunks in Supabase (after embedding model changes)
+npm run dev            # localhost:3000 against .env.local (dev:turbo, dev:clean also exist)
+npm run build          # production build
+npm run lint
+npm run typecheck
+npm test               # Vitest (tests/*.test.ts): no network, DB or LLM needed
+npm run db:start       # local Supabase in Docker (db:stop keeps data, db:reset DELETES it)
+npm run dev:local      # dev server against the local stack
+npm run local -- <cmd> # any command against the local stack
+npm run db:test        # RLS + ingestion SQL assertions on the local stack
+npm run local -- docker compose --env-file .env.local up --build   # production image
+npm run eval           # LLM-as-judge eval (evals/README.md; app must be running)
+npm run local -- npm run eval:seed       # create eval user, load the fictional corpus
+npm run local -- npm run eval:fixtures   # eval over that corpus
+npm run local -- npm run eval:redteam    # prompt-injection set; seed a separate account first
+npm run local -- npm run reembed         # re-embed all chunks (--dry counts; hosted needs --allow-remote)
 ```
 
-No unit test suite exists yet. TypeScript checking runs as part of `next build`. Retrieval/answer quality is measured with `npm run eval` against a golden dataset (`evals/dataset.json`).
+A plain `npm run <script>` reads `.env.local`, which normally points at the **hosted** project.
 
-## Environment Variables
+CI (`.github/workflows/ci.yml`): lint → typecheck → test → build, plus a `database` job (migrations twice, then `supabase/tests/`). Evals are manual (they spend free-tier tokens).
 
-Copy `.env.example` to `.env.local`. Required keys:
+Read `docs/ARCHITECTURE.md` (decisions, limitations) before changing auth, RLS, search or the API contract. Operating steps: `docs/RUNBOOK.md`.
+
+## Environment variables
+
+Copy `.env.example` to `.env.local`; it documents each one.
 
 | Variable | Purpose |
 |---|---|
-| `GEMINI_API_KEY` | Embeddings (`gemini-embedding-001`) + Gemini LLM fallback |
-| `LANGFUSE_SECRET_KEY` / `LANGFUSE_PUBLIC_KEY` | Optional — enables tracing; all tracing is a no-op when unset |
-| `GROQ_API_KEY` | Primary LLM (Llama 3.3 70B by default) |
-| `GROQ_MODEL` | Optional override of the Groq model — free-tier token budgets are per-model, so switching models recovers capacity after a daily quota is exhausted |
-| `SUPABASE_URL` | Supabase project URL (server-preferred; falls back to `NEXT_PUBLIC_SUPABASE_URL`) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Bypasses RLS — server/API routes only, never client |
-| `NEXT_PUBLIC_SUPABASE_URL` | Browser-safe project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Browser-safe anon key (reserved for future client-side use) |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | **Required.** Browser-safe; data access runs as the signed-in user under RLS. Compiled in at build time |
+| `SUPABASE_URL` | Optional server-side URL (falls back to the public one) |
+| `GEMINI_API_KEY` | Embeddings (`gemini-embedding-001`) and LLM fallback |
+| `GROQ_API_KEY` / `GROQ_MODEL` | Primary LLM; model defaults to `llama-3.3-70b-versatile` |
+| `SUPABASE_SERVICE_ROLE_KEY` | `npm run reembed` only. No service-role client in `src/` |
+| `UPSTASH_REDIS_REST_URL` / `_TOKEN` | Optional shared rate limits and caches; unset = in-memory limiter, no cache |
+| `ALLOWED_ORIGINS` | Other origins this app is served from, exact scheme and port (no scheme = https) |
+| `LANGFUSE_SECRET_KEY` / `_PUBLIC_KEY` / `_BASEURL` | Optional tracing |
+| `LANGFUSE_RAW_CONTENT` | `true` turns off trace redaction |
+| `SENTRY_DSN` / `LOG_LEVEL` | Optional error reporting (server only) and log threshold |
+| `DAILY_CHAT_LIMIT` | Per-user daily LLM limit (default 300), counted apart for answers (chat, agent) and for searches with rewrite/rerank |
+| `ALLOW_MOCK_EMBEDDINGS` | `true` allows mock vectors at ingest (offline demos; default off) |
+| `EVAL_EMAIL` / `EVAL_PASSWORD` | Account the eval scripts sign in as |
 
-Server-only keys (`GEMINI_API_KEY`, `GROQ_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) must never appear in `NEXT_PUBLIC_*` variables or be imported from `"use client"` modules.
+Never put a server secret behind `NEXT_PUBLIC_*` or import server modules from `"use client"` files.
 
 ## Architecture
 
-RAGBase is a Next.js 15 App Router application with a single-page UI backed by API routes. The frontend is one large client component (`src/components/RAGBase.tsx`) rendered by `src/app/page.tsx`. All business logic lives in `src/lib/`.
+**UI:** `src/components/RAGBase.tsx` wires hooks (`src/hooks/`: state and API calls) to views (`src/components/views/`: markup). Browser-side API clients are in `src/lib/client/`. Business logic is in `src/lib/`.
 
-### Data flow
+**Ingest** (resumable): `POST /api/ingest` dedups by content hash, stores chunk text in `ingest_chunks` (202) → the client calls `POST /api/ingest/:id/process` until done; each call claims a leased batch, embeds (768 dims, L2-normalized) and upserts into `chunks`. `src/lib/ingestWorker.ts`: `indexed` only when all chunks are stored; 3 failed attempts per chunk, or staging that died (2 min), → `failed` with Retry. Retry rebuilds missing chunks from `documents.raw_text`, so `joinChunks`' blank-line separator and the chunker's "no blank line inside a chunk" belong together.
 
-**Ingest**: Client sends text chunks → `POST /api/ingest` → embeds via Gemini `gemini-embedding-001` truncated to 768 dims and L2-normalized in `src/lib/gemini.ts` (the model's non-3072 outputs are not unit length; `text-embedding-004` was retired by Google) → inserts into Supabase `documents` + `chunks` tables (pgvector `vector(768)` column). If the embedding model ever changes, run `npm run reembed` — query and chunk vectors must come from the same model.
+**Retrieve:** `POST /api/retrieve` → embed query → RPC `match_chunks` (HNSW, L2) or `hybrid_search_chunks` (HNSW ∪ full-text, RRF k=60; `ts_rank_cd` is returned as `bm25Score`). Optional `rewrite`, `rerank`, `filterDocumentId`; rewrite and rerank fail open. A search using either costs one unit of the daily search-step budget (a cache hit costs none); once spent, both are skipped, results still come back with `llmBudgetSpent: true`, uncached. Response also carries `degraded` / `embeddingSource`.
 
-**Retrieve**: Client query → `POST /api/retrieve` → embed query → Supabase RPC:
-- Vector-only: `match_chunks` (ANN, L2 distance)
-- Hybrid: `chunk_vector_distances` (full L2 ordering) + in-server BM25 → Reciprocal Rank Fusion (k=60)
-- Optional `filterDocumentId` scopes both modes to a single document
-- Optional `rewrite: true` — LLM rewrites the query for retrieval (`src/lib/queryRewrite.ts`); response includes `rewrittenQuery`; the original question is still used for generation and reranking
-- Optional `rerank: true` — first stage fetches `max(topK*4, 20)` candidates, then listwise LLM rerank (`src/lib/rerank.ts`) selects `topK`; both options fail open (fall back to unmodified behavior on any LLM error)
+**Generate:** `POST /api/chat` `{ mode: "answer", question, chunkIds, history? }` or `{ mode: "summary", documentId }`. The server loads the text under RLS and writes the prompt. Chain: `groq stream → gemini stream → groq text → gemini text → fixed fallback text`. Streams `text/plain` with `X-Chat-Stream: 1`, else JSON `{ mode: "text" | "summary" }`. A mid-stream failure breaks the response; the UI keeps the text and marks it interrupted.
 
-**Generate**: Retrieved chunks + query → `POST /api/chat` → Groq streaming (`llama-3.3-70b-versatile`), falls back to Gemini streaming, then to non-streaming variants of each. The response is `text/plain` UTF-8 deltas with `X-Chat-Stream: 1`, or a JSON fallback `{ mode: "text", text }`. Document summarization (detected by prompt content) returns `{ mode: "summary", ... }` JSON.
+**Agent** (UI "Agent mode", default off): `POST /api/agent` `{ question, topK?, useHybrid?, filterDocumentId?, history?, answer? }` → `src/lib/agent/graph.ts` (`plan → retrieve → grade → ≤1 follow-up`), NDJSON events `step|context|delta|done|error`; `error` replaces `done`. Shares the chat daily budget. Never uses mock vectors. LangGraph is pinned exact and server-only (never import `graph.ts` client-side). Design: ARCHITECTURE §5d.
 
-### LLM provider fallback chain
+**Documents:** `GET /api/documents?limit&cursor&status=unfinished` (keyset pages, previews, totals on the first page), `GET /api/documents/:id` (full text), `.../:id/chunks`. `DELETE` one or all.
 
-`groq stream → gemini stream → groq non-stream → gemini non-stream → FALLBACK_TEXT`
+**Every API route** that calls an LLM must go through `guardLlmBudget`. Every route is exported through `withRoute` (request id, completion log). Data routes: `await guardRequest` (origin + IP limit) → `requireUser` → `setLogUser` → per-user limits → `parseBody(req, schema)` (`src/lib/api/schemas.ts`) → user-scoped Supabase client. GET document routes have no rate limit; DELETE has the IP limit only. Errors are `{ error, code }` via `apiError()`. `GET /api/health` (`?deep=1` checks the database) is unauthenticated.
 
-Provider quota reality (free tiers, July 2026): Groq is ~100–200k tokens/day *per model* (use `GROQ_MODEL` to switch to a fresh budget); Gemini `gemini-2.5-flash-lite` (the `GEMINI_TEXT_MODEL`) allows only **20 generate requests/day**, so the Gemini leg of the chain is a thin emergency fallback, not real capacity. `gemini-2.0-flash` has zero free-tier quota — do not revert to it.
+**Auth:** Supabase cookie sessions (email/password or guest) or `Authorization: Bearer` for CLI. `src/middleware.ts` refreshes the session, redirects signed-out page loads to `/login` (never `/api/*`) and sets the nonce CSP. An unreachable auth server means "unknown", not signed out: app shell, API 503, cookies kept.
 
-Embedding also falls back: Gemini → `embedFallback.ts` (deterministic mock, same 768 dimensions, L2-normalized). WARNING: this fallback is silent — if Gemini embedding breaks, retrieval degrades to near-random while appearing to work. Check the `embed-query` span in Langfuse (embeddingSource: `mock-fallback`) or compare `/api/embed` output against `mockEmbeddingsForTexts`.
+**Database:** `documents`, `chunks` (`vector(768)`, `user_id`, generated `fts`), `ingest_chunks` (staging). RLS on; RPCs are `SECURITY INVOKER`. Migrations `supabase/migrations/001`–`009`, in order; 005 has a manual backfill (RUNBOOK §2).
 
-### Observability & evals
+**LLM security** (`src/lib/llmSecurity/`): prompt isolation, streaming citation/address/metadata filter, trace redaction. Design and gaps: ARCHITECTURE §5h, §6.
 
-- `src/lib/observability.ts` — optional Langfuse tracing (no-op without keys). `/api/retrieve` traces embed + search spans; `/api/chat` traces generations, including streamed output via `tapTextStream`. Serverless requires `flushTraces()` before the response finishes.
-- `scripts/eval.ts` (`npm run eval`) — LLM-as-judge harness (Groq Llama 3.3 judge) over the live API. Golden dataset in `evals/dataset.json` (gitignored; example checked in). Supports `--mode vector|hybrid|both` for A/B. Results written to `evals/results/`.
-- `scripts/reembed.ts` (`npm run reembed`) — re-embeds every chunk row; `--dry` to count only. Gemini free tier is 100 embed requests/min; `embedOne` retries on 429.
+**Caching** (Redis only): query embeddings 7 d, retrieve responses 5 min per user (`X-Cache`; `Cache-Control: no-cache` bypasses).
 
-### Database schema
+## Gotchas
 
-Two tables, applied via migrations in `supabase/migrations/` (run in Supabase SQL editor in order):
+- **Never run `npm run build` while a dev server runs** in the same checkout: pages lose their CSS.
+- A production build on localhost needs `ALLOWED_ORIGINS=http://localhost:PORT` or browser POSTs get 403. Safari can't stay signed in there (`Secure` cookies).
+- **Any route that writes documents/chunks must call `bumpUserCacheVersion`.** Never cache anything from mock vectors.
+- `guardRequest` is async: an un-awaited call is a truthy Promise.
+- **PostgREST cuts responses at 1,000 rows without an error**; page such queries (see `listChunks`).
+- Every middleware return goes through `finish()`, or refreshed session cookies are lost. Server Supabase clients use `trackRefresh()`, the browser one `browserAuthFetch`, or a 429 deletes sessions.
+- A new browser-side host goes in `src/lib/security/csp.ts`; a new inline script needs the nonce. Changing pdf.js (CDN) means updating `PDFJS_SCRIPTS` and `PDFJS_INTEGRITY` (`src/lib/client/pdf.ts`).
+- Logs: never log content. Throw DB failures with `databaseError()`, mark provider errors with `markProviderError()`. Fields such as `query`, `content`, `name` are redacted. `logger.ts` also runs in middleware (edge) and in plain Node scripts, so use only edge-safe APIs there (`node:async_hooks` is) and never import `server-only`. Users never see provider text: failed documents store a message from `src/lib/ingestErrors.ts`.
+- **Embedding fallback:** if Gemini fails at query time, search uses mock vectors (near-random). It is labelled (`degraded`, warning log, UI notice), not an error. Ingest fails instead of storing them.
+- New LLM calls build prompts with `isolatedPrompt`: nothing interpolated in the instructions; pass the user's current question through `ask` and all other text through `quote`.
+- New paths that show model text need `answerFilterFor` or `linkRemover`. Render it as text, never markdown.
+- Trace redaction covers `input`/`output` only: no content in trace `metadata` or `statusMessage`.
+- `FIXED_ANSWERS` (`llmSecurity/answer.ts`) is the app speaking, not a model. `metadata.ts` runs in the browser: no server imports, lookbehind or zod.
+- Agent `deps` check the abort signal before each paid call: the graph keeps running after a disconnect.
+- Reasoning models (`openai/gpt-oss-*`) spend hidden tokens first: caps below ~1024 can return empty text.
+- Free tiers (checked July 2026): Groq's daily budget is per model (switch with `GROQ_MODEL`); Gemini text (`gemini-2.5-flash-lite`) allows 20 requests a day, `gemini-2.0-flash` none. Embeddings ~100/min.
+- Re-running migration 007 restores the old claim function: run 009 again.
+- After an embedding model change run `reembed`: query and chunk vectors must match.
 
-- `documents` — metadata: name, raw_text, char_count, word_count, chunk_count, avg_chunk_size, pages, file_type, status, uploaded_at
-- `chunks` — document_id (FK + cascade delete), chunk_index, content, embedding `vector(768)`, word_count, metadata jsonb
+## UI conventions
 
-Two Supabase RPC functions:
-- `match_chunks(query_embedding, match_count)` — ANN nearest-neighbor, returns ordered rows with L2 distance
-- `chunk_vector_distances(query_embedding, filter_document_id)` — full distance ordering for all chunks, used by hybrid search
+- Colors are CSS variables in `src/app/globals.css` (dark default, `:root[data-theme="light"]`); never hardcode. Tint with `color-mix()`. Status: `--accent` ready, `--warn` processing, `--danger` failed, `--info` sources (`.chip-*`). Shared inline styles: `src/components/styles.ts`.
+- Fonts: `next/font/local`, files in `src/app/fonts/` (keep the `unicode-range` lines). Use `--font-sans|display|mono`, never literal family names. Restart dev after editing `tailwind.config.ts`.
+- Tailwind preflight is off; `globals.css` has a minimal reset. Phone: `100dvh`, safe-area insets, 16px inputs, `min-width: 0`. Confirmations use `Dialog.tsx`, not `confirm()`.
+- `next.config.js`: `recharts` stays in `transpilePackages` (React 19 crash); polling watch is on.
 
-### Scoring
+## What does not exist
 
-L2 distances from pgvector are mapped to `(0, 1]` via `1 / (1 + distance)`. The `VectorStore` class (`src/lib/vectorStore.ts`) is an in-memory fallback that uses cosine similarity — it is not used in the production DB path but exists for offline testing.
-
-### Chunking
-
-`src/lib/chunker.ts` splits on sentence boundaries (regex), targeting 500 chars with ~100-char overlap using the last 2 sentences of the previous chunk.
-
-### PDF support
-
-pdf.js is loaded dynamically from CDN at runtime in the client component (no npm install). Extracted text is passed to the chunker before ingest.
-
-### Supabase client split
-
-| File | Use |
-|---|---|
-| `src/lib/supabase/server.ts` | API routes only — singleton service-role client, guarded by `assertNotBrowser()` |
-| `src/lib/supabase/client.ts` | Browser (anon key) — reserved for future client-side Supabase calls |
-| `src/lib/supabase/env.ts` | URL resolution logic shared by both |
-
-### `next.config.js` notes
-
-`recharts` is listed in `transpilePackages` to fix a webpack crash with React 19. Polling watch is enabled (`poll: 1000`) for Docker/VM environments.
+- No browser or end-to-end tests (only a static-render test of chat messages); check UI changes by hand. `npm test` never touches a database.
+- No deploy workflow, no down migrations, no queue or background worker (the browser drives ingestion).
+- No CORS (same-origin only).
+- The hosted Supabase project, Vercel, real Upstash and real Sentry are not verified against this code.

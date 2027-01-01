@@ -1,0 +1,41 @@
+# The production image against the LOCAL Supabase stack (npm run db:start):
+#
+#   npm run local -- docker compose --env-file .env.local up --build     # http://localhost:3000
+#   APP_PORT=3103 npm run local -- docker compose up --build -d
+#
+# `npm run local` supplies LOCAL_SUPABASE_ANON_KEY. The build deliberately does not read
+# NEXT_PUBLIC_SUPABASE_ANON_KEY: your env file holds the HOSTED one, which would end up in an image
+# pointed at the local URL. Without the wrapper the build fails instead. LLM keys come from the shell, or
+# from .env.local via --env-file (the shell wins), at run time only; they are never in the image. For a hosted Supabase project build the Dockerfile
+# with its NEXT_PUBLIC_* values instead (docs/RUNBOOK.md).
+# Not "ragbase": the Supabase CLI already labels its containers with that project name.
+name: ragbase-app
+services:
+  app:
+    build:
+      context: .
+      args:
+        # The URL the BROWSER uses; see the note on SUPABASE_URL below before changing it.
+        NEXT_PUBLIC_SUPABASE_URL: http://localhost:54321
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${LOCAL_SUPABASE_ANON_KEY:-}
+    image: ragbase:local
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    environment:
+      # Inside the container "localhost" is the container itself, so server code reaches Supabase
+      # through the Docker host under another name. That name must have the same FIRST LABEL as the
+      # browser's URL above ("localhost"): @supabase/ssr names the session cookie after it
+      # (sb-localhost-auth-token), and with a mismatch the server never sees the login.
+      SUPABASE_URL: http://localhost.supabase.internal:54321
+      # In production mode localhost is not an allowed origin by default, and browser POSTs get 403
+      # without this. The entries are exact origins, so they carry the published port.
+      ALLOWED_ORIGINS: http://localhost:${APP_PORT:-3000},http://127.0.0.1:${APP_PORT:-3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      ALLOW_MOCK_EMBEDDINGS: ${ALLOW_MOCK_EMBEDDINGS:-}
+      # Optional: server error reports. Unset = errors are only logged.
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+    extra_hosts:
+      - "localhost.supabase.internal:host-gateway"

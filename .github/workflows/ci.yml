@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+        env:
+          # Placeholders so `next build` can evaluate routes; no real services are contacted.
+          SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
+
+  database:
+    # Migrations from scratch (and again, to prove they are re-runnable) on plain Postgres + pgvector,
+    # then the RLS / ingestion assertion suites. supabase/tests/local_stubs.sql stands in for the
+    # parts of Supabase they need. Keep the Postgres major in step with supabase/config.toml.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Supabase stand-ins
+        run: psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f supabase/tests/local_stubs.sql
+      - name: Apply migrations twice
+        run: |
+          for pass in 1 2; do
+            for f in supabase/migrations/[0-9]*.sql; do
+              echo "pass $pass: $f"
+              psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f"
+            done
+          done
+      - name: RLS and ingestion assertions
+        run: bash scripts/db-test.sh

@@ -6,39 +6,42 @@
  * embedder was falling back to mock vectors — query and chunk vectors must
  * come from the same model or retrieval is meaningless.
  *
- * Usage: npm run reembed            # all chunks
- *        npm run reembed -- --dry   # count only, no writes
+ * Usage: npm run local -- npm run reembed              # all chunks, local Supabase
+ *        npm run local -- npm run reembed -- --dry     # count only, no writes
+ *        npm run reembed -- --allow-remote             # the hosted project in .env.local
+ *
+ * It uses the service-role key and rewrites every tenant's vectors, so a non-local target (also for
+ * --dry) needs --allow-remote.
  */
 
-import fs from "node:fs";
-import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
+import { loadEnvLocal } from "./lib/env";
+import { remoteTargets } from "./lib/localGuard";
 
-function loadEnvLocal() {
-  const p = path.join(process.cwd(), ".env.local");
-  if (!fs.existsSync(p)) return;
-  for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
-    if (m && !(m[1] in process.env)) {
-      process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
-    }
-  }
-}
 loadEnvLocal();
 
 const DRY_RUN = process.argv.includes("--dry");
 const PAGE_SIZE = 100;
 
 async function main() {
-  const { embedTexts } = await import("../src/lib/gemini");
-
   const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) {
     console.error("Missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY in .env.local");
     process.exit(1);
   }
-  if (!process.env.GEMINI_API_KEY) {
+  console.log(`Target: ${url}`);
+  if (remoteTargets({ supabase: url }).length && !process.argv.includes("--allow-remote")) {
+    console.error(
+      "Refusing to run against a non-local Supabase project. " +
+        "For the local one use `npm run local -- npm run reembed`, or pass --allow-remote on purpose."
+    );
+    process.exit(1);
+  }
+
+  const { embedTexts } = await import("../src/lib/gemini");
+
+  if (!DRY_RUN && !process.env.GEMINI_API_KEY) {
     console.error("Missing GEMINI_API_KEY in .env.local");
     process.exit(1);
   }

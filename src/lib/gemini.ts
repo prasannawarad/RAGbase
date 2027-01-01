@@ -1,14 +1,18 @@
+import { abortWhileOpening } from "./abort";
+import { logger, markProviderError } from "./logger";
+import type { LlmPrompt } from "./llmSecurity/prompt";
+
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 function getApiKey(): string {
   const key = process.env.GEMINI_API_KEY;
   if (!key?.trim()) {
-    throw new Error("GEMINI_API_KEY is not configured");
+    throw Object.assign(new Error("GEMINI_API_KEY is not configured"), { code: "NOT_CONFIGURED" });
   }
   return key.trim();
 }
 
-const EMBEDDING_MODEL = "gemini-embedding-001";
+export const EMBEDDING_MODEL = "gemini-embedding-001";
 export const EMBEDDING_DIMS = 768;
 
 // gemini-2.0-flash has zero free-tier generateContent quota (July 2026);
@@ -19,6 +23,11 @@ function l2Normalize(values: number[]): number[] {
   const norm = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0));
   if (!norm) return values;
   return values.map((v) => v / norm);
+}
+
+/** Mark everything that can carry provider text; see markProviderError. */
+function fromProvider(model: string, error: unknown, status?: number, code?: string): Error {
+  return markProviderError(error, { provider: "gemini", model, status, code });
 }
 
 async function embedOne(text: string, apiKey: string, retries = 3): Promise<number[]> {
@@ -36,7 +45,7 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
     );
 
     const data = (await res.json()) as {
-      error?: { message?: string };
+      error?: { message?: string; status?: string };
       embedding?: { values: number[] };
     };
 
@@ -44,17 +53,17 @@ async function embedOne(text: string, apiKey: string, retries = 3): Promise<numb
       // Free tier allows 100 embed requests/min; respect the suggested delay.
       const suggested = data.error?.message?.match(/retry in ([\d.]+)s/i);
       const delayMs = suggested ? Math.ceil(parseFloat(suggested[1]) * 1000) + 1000 : 45_000;
-      console.warn(`[gemini] embed rate-limited, retrying in ${Math.round(delayMs / 1000)}s`);
+      logger.warn("gemini embed rate-limited, retrying", { delayMs, attempt: attempt + 1 });
       await new Promise((r) => setTimeout(r, delayMs));
       continue;
     }
 
     if (!res.ok || data.error) {
-      throw new Error(data.error?.message || "Embedding API error");
+      throw fromProvider(EMBEDDING_MODEL, new Error(data.error?.message || "Embedding API error"), res.status, data.error?.status);
     }
     const values = data.embedding?.values;
     if (!values || values.length !== EMBEDDING_DIMS) {
-      throw new Error("Embedding API returned unexpected dimensions");
+      throw fromProvider(EMBEDDING_MODEL, new Error("Embedding API returned unexpected dimensions"), res.status, "UNEXPECTED_DIMENSIONS");
     }
     // Truncated (non-3072) gemini-embedding-001 vectors are not unit length;
     // normalize so L2 distance ranking in pgvector stays meaningful.
@@ -74,7 +83,9 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
 
   for (let i = 0; i < texts.length; i += concurrency) {
     const batch = texts.slice(i, i + concurrency);
-    const vectors = await Promise.all(batch.map((text) => embedOne(text, apiKey)));
+    const vectors = await Promise.all(batch.map((text) => embedOne(text, apiKey))).catch((e) => {
+      throw fromProvider(EMBEDDING_MODEL, e); // network and body-parse failures
+    });
     vectors.forEach((v, j) => {
       results[i + j] = v;
     });
@@ -83,37 +94,49 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
   return results;
 }
 
+/** `signal`: stop waiting when the client leaves. */
+type GenerateOptions = { temperature?: number; maxOutputTokens?: number; signal?: AbortSignal };
+
+const toContents = (prompt: LlmPrompt) => ({
+  systemInstruction: { parts: [{ text: prompt.system }] },
+  contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+});
+
 /**
  * Text generation via Gemini (non-streaming).
  */
 export async function generateText(
-  prompt: string,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  prompt: LlmPrompt,
+  options?: GenerateOptions
 ): Promise<string> {
   const apiKey = getApiKey();
+  const fail = (e: unknown): never => {
+    throw fromProvider(GEMINI_TEXT_MODEL, e);
+  };
 
   const res = await fetch(
     `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
+      signal: options?.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        ...toContents(prompt),
         generationConfig: {
           temperature: options?.temperature ?? 0.3,
           maxOutputTokens: options?.maxOutputTokens ?? 3000,
         },
       }),
     }
-  );
+  ).catch(fail);
 
-  const data = (await res.json()) as {
-    error?: { message?: string };
+  const data = (await res.json().catch(fail)) as {
+    error?: { message?: string; status?: string };
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
 
   if (!res.ok || data.error) {
-    throw new Error(data.error?.message || "GenerateContent API error");
+    throw fromProvider(GEMINI_TEXT_MODEL, new Error(data.error?.message || "GenerateContent API error"), res.status, data.error?.status);
   }
 
   return data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
@@ -177,8 +200,12 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
 
         controller.close();
       } catch (e) {
-        controller.error(e instanceof Error ? e : new Error(String(e)));
+        controller.error(fromProvider(GEMINI_TEXT_MODEL, e));
       }
+    },
+    // Client went away: stop pulling from Gemini instead of generating into the void.
+    cancel(reason) {
+      return reader.cancel(reason);
     },
   });
 }
@@ -188,33 +215,38 @@ function createSseBodyToUtf8TextStream(body: ReadableStream<Uint8Array>): Readab
  * Throws if the HTTP request fails so callers can fall back to {@link generateText}.
  */
 export async function openGeminiChatTextStream(
-  prompt: string,
-  options?: { temperature?: number; maxOutputTokens?: number }
+  prompt: LlmPrompt,
+  options?: GenerateOptions
 ): Promise<ReadableStream<Uint8Array>> {
   const apiKey = getApiKey();
   const url = `${GEMINI_API_BASE}/models/${GEMINI_TEXT_MODEL}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url, {
+  const res = await abortWhileOpening(options?.signal, (signal) => fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
+      ...toContents(prompt),
       generationConfig: {
         temperature: options?.temperature ?? 0.3,
         maxOutputTokens: options?.maxOutputTokens ?? 3000,
       },
     }),
+  })).catch((e) => {
+    throw fromProvider(GEMINI_TEXT_MODEL, e);
   });
 
   if (!res.ok) {
     let msg = `Gemini stream HTTP ${res.status}`;
+    let code: string | undefined;
     try {
-      const err = (await res.json()) as { error?: { message?: string } };
+      const err = (await res.json()) as { error?: { message?: string; status?: string } };
       msg = err.error?.message ?? msg;
+      code = err.error?.status;
     } catch {
       /* ignore */
     }
-    throw new Error(msg);
+    throw fromProvider(GEMINI_TEXT_MODEL, new Error(msg), res.status, code);
   }
 
   if (!res.body) {
