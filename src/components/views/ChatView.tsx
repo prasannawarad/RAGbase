@@ -20,7 +20,7 @@ export default function ChatView({
   onOpenChunk: (chunk: RetrievalResult) => void;
 }) {
   const {
-    messages, clearMessages, input, setInput, loading, submit, suggest,
+    messages, clearMessages, input, setInput, loading, submit, stop, suggest,
     sources, degraded, llmBudgetSpent, sourcesOpen, setSourcesOpen, showSources, endRef, inputRef,
   } = chat;
   const sourcesBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -141,14 +141,28 @@ export default function ChatView({
               disabled={loading}
               style={{ ...S.input, flex: 1, padding: "11px 14px", fontSize: 13 }}
             />
-            <button
-              onClick={submit}
-              disabled={loading || !input.trim()}
-              className="hov"
-              style={{ ...S.btnPri, opacity: loading || !input.trim() ? 0.4 : 1 }}
-            >
-              Send →
-            </button>
+            {loading ? (
+              <button
+                key="stop"
+                type="button"
+                // It takes the place of Send: the second click of a double-click must not stop the answer.
+                onClick={(e) => e.detail < 2 && stop()}
+                className="hov"
+                style={{ ...S.btnOut, whiteSpace: "nowrap" }}
+              >
+                ■ Stop
+              </button>
+            ) : (
+              <button
+                key="send"
+                onClick={submit}
+                disabled={!input.trim()}
+                className="hov"
+                style={{ ...S.btnPri, opacity: input.trim() ? 1 : 0.4 }}
+              >
+                Send →
+              </button>
+            )}
           </div>
         </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { consumeAgentResponse, consumeRagChatResponse, parseStreamedResponse } from "@/lib/client/chat";
+import { consumeAgentResponse, consumeRagChatResponse, parseStreamedResponse, stoppedMessage } from "@/lib/client/chat";
 import { errorToMessage } from "@/lib/client/http";
 import { recentTurns } from "@/lib/client/prompts";
 import { fetchRetrieve } from "@/lib/client/retrieve";
@@ -78,11 +78,18 @@ export function useChat({
     onError("");
     setMessages((prev) => [...prev, { role: "user", text: question, timestamp: new Date().toLocaleTimeString() }]);
 
+    // Outside the try: Stop keeps what these hold.
+    let results: RetrievalResult[] = [];
+    let streamed = "";
+    let agentSteps: string[] | undefined;
+    const showDelta = (streamText: string) => {
+      streamed = streamText;
+      patchStream({ streamText });
+    };
+
     try {
-      let results: RetrievalResult[];
       let fullRaw: string;
       let interrupted: boolean;
-      let agentSteps: string[] | undefined;
 
       if (useAgent) {
         // Agent mode: the server plans, retrieves, grades and (if needed) searches again,
@@ -103,21 +110,21 @@ export function useChat({
               steps.push(line);
               patchStream({ agentSteps: [...steps] });
             },
-            context: (chunks) => void (cleared() || setSources(chunks)),
-            delta: (streamText) => patchStream({ streamText }),
+            context: (chunks) => {
+              results = chunks;
+              if (!cleared()) setSources(chunks);
+            },
+            delta: showDelta,
           },
           request.signal
         );
         results = r.context;
         ({ raw: fullRaw, interrupted } = r);
       } else {
-        const retrieved = await fetchRetrieve({
-          query: question,
-          topK,
-          useHybrid: useHybridSearch,
-          rerank: useRerank,
-          rewrite: useRewrite,
-        });
+        const retrieved = await fetchRetrieve(
+          { query: question, topK, useHybrid: useHybridSearch, rerank: useRerank, rewrite: useRewrite },
+          request.signal
+        );
         if (cleared()) return;
         if (retrieved.error) {
           // Asking with no sources would answer "nothing found in your documents", which is not what happened.
@@ -132,7 +139,7 @@ export function useChat({
         setSources(results);
         startStream();
         const ask = { question, chunkIds: results.map((r) => r.id), history };
-        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(ask, (streamText) => patchStream({ streamText }), request.signal));
+        ({ raw: fullRaw, interrupted } = await consumeRagChatResponse(ask, showDelta, request.signal));
       }
 
       if (cleared()) return;
@@ -167,7 +174,14 @@ export function useChat({
         },
       ]);
     } catch (err: unknown) {
-      if (request.signal.aborted) return;
+      if (request.signal.aborted) {
+        if (cleared()) return;
+        const timestamp = new Date().toLocaleTimeString();
+        const stopped = stoppedMessage({ id: streamId, streamText: streamed, searchMode, timestamp, ...(agentSteps ? { agentSteps } : {}) }, results);
+        // Stopped during the search, there is no message to replace yet.
+        setMessages((prev) => [...prev.filter((m) => m.role === "user" || m.id !== streamId), stopped]);
+        return;
+      }
       console.error(err);
       if (cleared()) return;
       setMessages((prev) =>
@@ -207,6 +221,9 @@ export function useChat({
     setSourcesOpen(true);
   };
 
+  /** Ends the answer being written and keeps its text. */
+  const stop = () => inFlight.current?.abort();
+
   const clearMessages = () => {
     conversation.current++;
     setLoading(false);
@@ -223,7 +240,7 @@ export function useChat({
   };
 
   return {
-    messages, clearMessages, input, setInput, loading, submit, suggest,
+    messages, clearMessages, input, setInput, loading, submit, stop, suggest,
     sources, degraded, llmBudgetSpent, sourcesOpen, setSourcesOpen, showSources, queryLog, reset, endRef, inputRef,
   };
 }

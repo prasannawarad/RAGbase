@@ -33,6 +33,8 @@ export type FinalMessage = {
   retrievedChunks: RetrievalResult[];
   /** The stream broke off after some text: the answer may be incomplete. */
   interrupted?: boolean;
+  /** The user pressed Stop: `text` is what had been written by then, possibly nothing. */
+  stopped?: boolean;
   searchMode: SearchMode;
   timestamp: string;
   agentSteps?: string[];

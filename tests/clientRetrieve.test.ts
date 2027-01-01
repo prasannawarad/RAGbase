@@ -36,3 +36,15 @@ describe("fetchRetrieve: daily AI limit", () => {
     expect(await search()).toMatchObject({ error: null, llmBudgetSpent });
   });
 });
+
+it("fetchRetrieve: cancelling rejects with the abort and logs nothing", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubGlobal("fetch", (_url: string, init: RequestInit) =>
+    new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))
+  );
+  const request = new AbortController();
+  const search = fetchRetrieve({ query: "q", topK: 5, useHybrid: true }, request.signal);
+  request.abort();
+  await expect(search).rejects.toMatchObject({ name: "AbortError" });
+  expect(log).not.toHaveBeenCalled();
+});

@@ -74,7 +74,7 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
         /* ─── Final assistant message ─── */
         <div style={{ maxWidth: "min(94%, 680px)", padding: "14px 16px", borderRadius: "16px 16px 16px 4px", background: "var(--panel)", border: "1px solid var(--border)" }}>
           <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
-            <ConfBadge level={msg.confidence} />
+            {!msg.stopped && <ConfBadge level={msg.confidence} />}
             <SearchModeBadge mode={msg.searchMode} />
             {msg.agentSteps && <span className="chip chip-info mono" style={{ fontSize: 11 }}>Agent</span>}
             <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{msg.timestamp}</span>
@@ -88,6 +88,11 @@ function MessageBody({ msg, onShowSources, onFollowUp }: Props) {
               }}
             />
           </div>
+          {msg.stopped && (
+            <p style={{ fontSize: 12, color: "var(--muted)", marginBottom: 10 }}>
+              {msg.text ? "You stopped this answer, so it is incomplete." : "You stopped this answer before it began."}
+            </p>
+          )}
           {msg.interrupted && (
             <div style={{ marginBottom: 10 }}>
               <WarnNotice>The answer was interrupted and may be incomplete.</WarnNotice>

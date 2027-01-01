@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import ChatMessageItem, { MessageBoundary } from "@/components/views/ChatMessageItem";
-import { parseStreamedResponse } from "@/lib/client/chat";
+import { parseStreamedResponse, stoppedMessage } from "@/lib/client/chat";
 import type { ChatMessage, FinalMessage } from "@/lib/client/types";
 
 /** What useChat does with a raw answer, rendered by the real component. */
@@ -131,5 +131,28 @@ describe("nor through any construct of the Markdown subset", () => {
         if (attack.includes("evil")) expect(out.replace(/<[^>]*>/g, ""), text).toContain("evil.test");
       }
     }
+  });
+});
+
+describe("an answer the user stopped", () => {
+  const draft = { id: "m", streamText: "Half an ans", searchMode: "vector", timestamp: "now" } as const;
+  const chunks = [{ id: "c1", content: "x" }] as FinalMessage["retrievedChunks"];
+  const html = (msg: FinalMessage) => renderToStaticMarkup(createElement(ChatMessageItem, { msg, onShowSources() {}, onFollowUp() {} }));
+
+  it("keeps the text, its sources and the agent steps, and says it was stopped", () => {
+    const out = html(stoppedMessage({ ...draft, agentSteps: ["Searched"] }, chunks));
+    expect(out).toContain("Half an ans");
+    expect(out).toContain("Open sources (1)");
+    expect(out).toContain("Searched");
+    expect(out).toContain("You stopped this answer");
+    expect(out).not.toContain("interrupted");
+  });
+
+  it("claims no confidence: the model never gave one", () => {
+    expect(html(stoppedMessage(draft, chunks))).not.toMatch(/>(high|medium|low)</);
+  });
+
+  it("says so when nothing had been written yet", () => {
+    expect(html(stoppedMessage({ ...draft, streamText: "" }, []))).toContain("You stopped this answer before it began");
   });
 });

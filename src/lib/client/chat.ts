@@ -1,7 +1,7 @@
 import { createEventDecoder, describeStep } from "@/lib/agent/events";
 import { readJsonOnce } from "@/lib/client/http";
 import type { ChatTurn } from "@/lib/client/prompts";
-import type { DocSummary } from "@/lib/client/types";
+import type { DocSummary, FinalMessage, StreamingMessage } from "@/lib/client/types";
 import { parseAnswerMetadata } from "@/lib/llmSecurity/metadata";
 import type { RetrievalResult } from "@/lib/retrievalResult";
 
@@ -200,6 +200,23 @@ export async function consumeAgentResponse(
   const interrupted = !completed;
   return { raw: withMetadata(raw, interrupted), context, interrupted };
 }
+
+/** What stays in the conversation when the user stops an answer: the text so far and the sources already found. */
+export const stoppedMessage = (
+  { streamText, ...draft }: Omit<StreamingMessage, "role" | "streaming">,
+  retrievedChunks: RetrievalResult[]
+): FinalMessage => ({
+  ...draft,
+  role: "assistant",
+  streaming: false,
+  stopped: true,
+  text: streamText,
+  confidence: "",
+  sourcesUsed: [],
+  keyEntities: [],
+  followUps: [],
+  retrievedChunks,
+});
 
 /** Split a finished answer into its text and its (validated) metadata block. */
 export function parseStreamedResponse(fullText: string) {

@@ -10,6 +10,7 @@ type FetchRetrieveResult = {
   llmBudgetSpent: boolean;
 };
 
+/** Failures are returned as `error`; only aborting `signal` rejects. */
 export async function fetchRetrieve(params: {
   query: string;
   topK: number;
@@ -17,7 +18,7 @@ export async function fetchRetrieve(params: {
   rerank?: boolean;
   rewrite?: boolean;
   filterDocumentId?: string | null;
-}): Promise<FetchRetrieveResult> {
+}, signal?: AbortSignal): Promise<FetchRetrieveResult> {
   try {
     const res = await fetch("/api/retrieve", {
       method: "POST",
@@ -30,6 +31,7 @@ export async function fetchRetrieve(params: {
         rewrite: params.rewrite ?? false,
         filterDocumentId: params.filterDocumentId ?? null,
       }),
+      signal,
     });
     const { parsed: data, parseError } = await readJsonOnce<{
       error?: string;
@@ -37,6 +39,7 @@ export async function fetchRetrieve(params: {
       degraded?: boolean;
       llmBudgetSpent?: boolean;
     }>(res);
+    signal?.throwIfAborted(); // readJsonOnce reports a cancelled body as invalid JSON
     if (parseError || data === null) {
       const msg = res.ok ? "Invalid response from retrieve API" : `Retrieve failed (${res.status})`;
       console.error("[API /api/retrieve] invalid JSON", res.status, res.ok);
@@ -54,6 +57,7 @@ export async function fetchRetrieve(params: {
       llmBudgetSpent: data.llmBudgetSpent === true,
     };
   } catch (e) {
+    signal?.throwIfAborted();
     const msg = errorToMessage(e);
     console.error("[API /api/retrieve] network:", e);
     return { results: [], error: msg, degraded: false, llmBudgetSpent: false };
